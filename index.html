@@ -132,7 +132,7 @@
   .link-danger { font: inherit; font-size: 13px; background: none; border: 0; color: var(--error); cursor: pointer; padding: 8px 4px; }
   .link-danger:hover { text-decoration: underline; }
 
-  body:not(.server) .server-only, body.server .local-only { display: none !important; }
+  body:not(.server) .server-only { display: none !important; }
   .row:has(> .server-only) { flex-wrap: wrap; }
 
   .empty-list { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
@@ -302,7 +302,6 @@
   </div>
 
   <div id="status"></div>
-  <p class="note local-only">Files are read in this browser and saved only here. Nothing is uploaded.</p>
   <p class="note server-only">Your files and places are stored on this server, so every device shows the same map.</p>
   <input type="file" id="file" accept=".json,application/json" multiple hidden>
 </aside>
@@ -441,11 +440,6 @@
 <script src="parser.js"></script>
 <script src="fog.js"></script>
 <script src="day.js"></script>
-<script src="countries.js"></script>
-<script src="airports.js"></script>
-<script src="tcc.js"></script>
-<script src="cities.js"></script>
-<script src="towns.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
