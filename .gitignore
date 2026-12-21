@@ -5,3 +5,4 @@ location-history.json
 manual-places.json
 .env
 data/
+!test/fixtures/immich-photos.json
