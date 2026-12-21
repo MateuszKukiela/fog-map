@@ -22,7 +22,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { dayDetail, dayList, fogBuffer, nearestTown, pinTrips, searchTowns, summarize } from './analysis.mjs';
+import { dayDetail, dayList, fogParts, nearestTown, pinTrips, searchTowns, summarize } from './analysis.mjs';
 import { Analyzer } from './analyzer.mjs';
 import { loadGeo } from './geo.mjs';
 import { checkImmich, fetchImmichPhotos, normalizeUrl } from './immich.mjs';
@@ -392,6 +392,29 @@ function tzParam(p) {
   }
   return tz;
 }
+// Fog parts per snapshot and year selection. History is everything before this month (server zone),
+// so phone pings only change recent; each part is served at an address with its content hash.
+const fogCache = new WeakMap(); // snapshot -> Map(years -> { cutoff, history, recent })
+const monthStart = () => {
+  const now = new Date();
+  return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+};
+function fogFor(snap, years) {
+  if (!fogCache.has(snap)) fogCache.set(snap, new Map());
+  const bySel = fogCache.get(snap);
+  const key = years ? [...years].sort().join(',') : '';
+  const cutoff = monthStart();
+  let f = bySel.get(key);
+  if (!f || f.cutoff !== cutoff) {
+    const parts = fogParts(snap.data, snap.core, years, cutoff);
+    const entry = (body) => ({ body, gz: null, hash: createHash('sha1').update(body).digest('hex').slice(0, 16) });
+    f = { cutoff, history: entry(parts.history), recent: entry(parts.recent) };
+    if (bySel.size >= 20) bySel.clear(); // year combinations someone clicked through; rebuilt on demand
+    bySel.set(key, f);
+  }
+  return f;
+}
+
 function numParam(p, name, min, max) {
   const raw = p.get(name);
   const v = Number(raw);
@@ -405,16 +428,17 @@ function analysisAnswer(snap, pathname, p) {
   const years = yearsParam(p);
   const json = (v) => ['application/json', JSON.stringify(v), {}];
   switch (pathname) {
-    case '/api/summary':
+    case '/api/summary': {
+      const f = fogFor(snap, years);
       return json({
         version: snap.version,
         immichError,
         pending: analyzer.pending,
         parts: snap.parts,
+        fog: { cutoff: f.cutoff, history: f.history.hash, recent: f.recent.hash },
         ...(years ? summarize(data, core, geo, years) : snap.summaryAll),
       });
-    case '/api/fog':
-      return ['application/octet-stream', fogBuffer(data, core, years), { 'x-snapshot-version': snap.version }];
+    }
     case '/api/days':
       return json(dayList(data, core, years, tzParam(p)));
     case '/api/day': {
@@ -433,6 +457,19 @@ function analysisAnswer(snap, pathname, p) {
   }
 }
 
+// /api/fog?part=history|recent&years=&cutoff=&h=<hash from the summary>: the address names the
+// content, so the browser keeps it for good. 409 when the data moved on since that summary.
+function sendFogPart(req, res, snap, p) {
+  const part = p.get('part');
+  if (part !== 'history' && part !== 'recent') throw httpError(400, 'part must be history or recent.');
+  const f = fogFor(snap, yearsParam(p));
+  if (p.get('cutoff') !== String(f.cutoff) || p.get('h') !== f[part].hash)
+    throw httpError(409, 'The data changed; load the summary again.');
+  const entry = f[part];
+  entry.gz ??= gzipSync(entry.body);
+  sendGzip(req, res, 'application/octet-stream', entry, 'private, max-age=31536000, immutable');
+}
+
 async function handleAnalysis(req, res, url) {
   if (req.method !== 'GET') throw httpError(405, 'Method not allowed');
   const p = url.searchParams;
@@ -441,8 +478,9 @@ async function handleAnalysis(req, res, url) {
     return sendJson(res, 200, nearestTown(geo, numParam(p, 'lat', -90, 90), numParam(p, 'lng', -180, 180), 30000));
   }
   const snap = await analyzer.current();
-  // The Immich error is in the summary but changes without a new snapshot, so it's part of the key.
-  const state = `${snap.version}|${immichError || ''}|${analyzer.pending}`;
+  if (url.pathname === '/api/fog') return sendFogPart(req, res, snap, p);
+  // The Immich error and the fog's month cut change without a new snapshot, so they're part of the key.
+  const state = `${snap.version}|${immichError || ''}|${analyzer.pending}|${monthStart()}`;
   if (responses.version !== state) responses = { version: state, byTag: new Map() };
   const hash = createHash('sha1')
     .update(state + url.pathname + url.search)

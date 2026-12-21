@@ -647,32 +647,59 @@ export function mergeInputs({ files, places, immichJson }) {
 
 // ---------- fog geometry for the browser ----------
 
-// Little-endian: u32 nPoints | u32 nSegs | f32 x × n | f32 y × n | u32 segIndex × 2·nSegs.
-// x/y in Web Mercator 0..1 (f32 ≈ 2.4 m, finer than the top fog level); segments as point index pairs.
-// Included points, and segments with both ends included: what the page's fog layer draws.
-export function fogBuffer(data, core, years) {
+// The fog the page draws (included points, and segments with both ends included), in two parts so
+// the browser can keep the big one: history (points before `cutoff`, or without a time) and recent.
+// A segment that reaches into recent goes to recent, with its history end copied there.
+// Each part, little-endian: u32 nPoints | u32 nSegs | f32 x × n | f32 y × n | u32 point index × 2·nSegs,
+// x/y in Web Mercator 0..1 (f32 ≈ 2.4 m, finer than the top fog level).
+export function fogParts(data, core, years, cutoff) {
   const include = includeFor(data, core.credible, years);
-  const at = new Int32Array(include.length).fill(-1);
-  let n = 0;
-  for (let i = 0; i < include.length; i++) if (include[i]) at[i] = n++;
-  const segs = [];
-  for (let k = 0; k < core.segments.length; k += 2) {
-    const a = at[core.segments[k]],
-      b = at[core.segments[k + 1]];
-    if (a >= 0 && b >= 0) segs.push(a, b);
-  }
-  const buf = Buffer.alloc(8 + n * 8 + segs.length * 4);
-  buf.writeUInt32LE(n, 0);
-  buf.writeUInt32LE(segs.length / 2, 4);
-  const x = new Float32Array(buf.buffer, buf.byteOffset + 8, n);
-  const y = new Float32Array(buf.buffer, buf.byteOffset + 8 + n * 4, n);
+  const part = () => ({ at: new Int32Array(include.length).fill(-1), pts: [], segs: [] });
+  const history = part(),
+    recent = part();
+  const add = (pt, i) => {
+    if (pt.at[i] < 0) pt.at[i] = pt.pts.push(i) - 1;
+    return pt.at[i];
+  };
+  // History in a fixed order (time, then position), so the same points give the same bytes however
+  // the sources were merged: saving a source moves it to the end of the list.
+  const old = [];
   for (let i = 0; i < include.length; i++) {
-    if (at[i] < 0) continue;
-    x[at[i]] = mercX(data.lng[i]);
-    y[at[i]] = mercY(data.lat[i]);
+    if (!include[i]) continue;
+    if (data.t[i] >= cutoff) add(recent, i);
+    else old.push(i);
   }
-  new Uint32Array(buf.buffer, buf.byteOffset + 8 + n * 8, segs.length).set(segs);
-  return buf;
+  const tOf = (i) => (Number.isFinite(data.t[i]) ? data.t[i] : -Infinity);
+  old.sort((i, j) => tOf(i) - tOf(j) || data.lat[i] - data.lat[j] || data.lng[i] - data.lng[j]);
+  for (const i of old) add(history, i);
+  const histSegs = [];
+  for (let k = 0; k < core.segments.length; k += 2) {
+    const a = core.segments[k],
+      b = core.segments[k + 1];
+    if (!include[a] || !include[b]) continue;
+    if (history.at[a] >= 0 && history.at[b] >= 0) {
+      const x = history.at[a],
+        y = history.at[b];
+      histSegs.push(x < y ? [x, y] : [y, x]);
+    } else recent.segs.push(add(recent, a), add(recent, b));
+  }
+  histSegs.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  history.segs = histSegs.flat();
+  const encode = ({ pts, segs }) => {
+    const n = pts.length;
+    const buf = Buffer.alloc(8 + n * 8 + segs.length * 4);
+    buf.writeUInt32LE(n, 0);
+    buf.writeUInt32LE(segs.length / 2, 4);
+    const x = new Float32Array(buf.buffer, buf.byteOffset + 8, n);
+    const y = new Float32Array(buf.buffer, buf.byteOffset + 8 + n * 4, n);
+    pts.forEach((i, j) => {
+      x[j] = mercX(data.lng[i]);
+      y[j] = mercY(data.lat[i]);
+    });
+    new Uint32Array(buf.buffer, buf.byteOffset + 8 + n * 8, segs.length).set(segs);
+    return buf;
+  };
+  return { history: encode(history), recent: encode(recent) };
 }
 
 // ---------- town search (Places dialog) ----------

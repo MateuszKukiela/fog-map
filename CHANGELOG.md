@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-21
+
+### Changed
+
+- The browser keeps the fog between visits and only downloads what's new. The fog comes in two parts, everything before this month and this month, each at an address that changes only when its content does. A visit after new phone locations downloads about 30 KB instead of 1.6 MB; a visit with nothing new, about 300 bytes.
+
 ## [2.0.1] - 2026-12-21
 
 ### Changed

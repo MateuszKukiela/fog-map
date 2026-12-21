@@ -1,6 +1,6 @@
 {
   "name": "fog-map",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Self-hosted map of everywhere you've been, from Google Timeline and Immich photos.",
   "license": "MIT",
   "private": true,

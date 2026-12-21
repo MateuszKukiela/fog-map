@@ -128,8 +128,10 @@ test('server', async (t) => {
     const s = await (await req('/api/summary')).json();
     assert.equal(s.stats.points, 0);
     assert.deepEqual([s.countries, s.parts], [[], []]);
-    const fog = Buffer.from(await (await req('/api/fog')).arrayBuffer());
-    assert.deepEqual([fog.length, fog.readUInt32LE(0)], [8, 0]);
+    for (const part of ['history', 'recent']) {
+      const fog = Buffer.from(await (await req(`/api/fog?part=${part}&cutoff=${s.fog.cutoff}&h=${s.fog[part]}`)).arrayBuffer());
+      assert.deepEqual([fog.length, fog.readUInt32LE(0)], [8, 0]);
+    }
   });
 
   await t.test('rejects bad input with readable errors', async () => {
@@ -253,18 +255,25 @@ test('server', async (t) => {
 
   await t.test('serves the analysis: summary, fog, days, one day, pin trips', async () => {
     const s = await settled();
-    const fog = await req('/api/fog');
-    assert.equal(fog.headers.get('content-encoding'), 'gzip');
-    assert.equal(fog.headers.get('x-snapshot-version'), s.version);
-    const buf = Buffer.from(await fog.arrayBuffer());
-    const n = buf.readUInt32LE(0),
-      segs = buf.readUInt32LE(4);
-    assert.equal(n, s.stats.points);
-    assert.equal(buf.length, 8 + n * 8 + segs * 8);
-    for (let k = 0; k < segs * 2; k++) assert.ok(buf.readUInt32LE(8 + n * 8 + k * 4) < n);
-
-    const again = await req('/api/fog', { headers: { 'if-none-match': fog.headers.get('etag') } });
-    assert.equal(again.status, 304);
+    const fogUrl = (part, h = s.fog[part]) => `/api/fog?part=${part}&cutoff=${s.fog.cutoff}&h=${h}`;
+    assert.equal(new Date(s.fog.cutoff).getDate(), 1, 'history ends at the start of a month');
+    let total = 0;
+    for (const part of ['history', 'recent']) {
+      const fog = await req(fogUrl(part));
+      assert.equal(fog.status, 200);
+      assert.equal(fog.headers.get('content-encoding'), 'gzip');
+      assert.equal(fog.headers.get('cache-control'), 'private, max-age=31536000, immutable');
+      const buf = Buffer.from(await fog.arrayBuffer());
+      const n = buf.readUInt32LE(0),
+        segs = buf.readUInt32LE(4);
+      assert.equal(buf.length, 8 + n * 8 + segs * 8);
+      for (let k = 0; k < segs * 2; k++) assert.ok(buf.readUInt32LE(8 + n * 8 + k * 4) < n);
+      total += n;
+    }
+    assert.equal(total, s.stats.points, 'the fixtures are all before this month: no copied segment ends');
+    assert.equal((await req(fogUrl('history', '0000000000000000'))).status, 409, 'a hash from an older summary');
+    assert.equal((await req('/api/fog?part=everything')).status, 400);
+    assert.equal((await summary()).fog.history, s.fog.history, 'same data, same address');
 
     const days = await (await req('/api/days?tz=Europe/Warsaw')).json();
     assert.ok(days.length > 0 && days.every((d) => Number.isFinite(d.day) && d.km >= 0));

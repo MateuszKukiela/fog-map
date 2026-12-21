@@ -56,38 +56,58 @@
   }
   const yearsParam = () => [...state.years].sort().join(',');
 
-  // /api/fog, little-endian: u32 nPoints | u32 nSegs | f32 x × n | f32 y × n | u32 point index × 2·nSegs.
-  function fogFromBuffer(buf) {
-    const dv = new DataView(buf);
-    const n = dv.getUint32(0, true),
-      m = dv.getUint32(4, true);
-    const x = new Float32Array(buf, 8, n),
-      y = new Float32Array(buf, 8 + n * 4, n);
-    const pairs = new Uint32Array(buf, 8 + n * 8, m * 2);
-    const seg = new Float32Array(m * 4);
-    for (let k = 0; k < m; k++) {
-      const a = pairs[2 * k],
-        b = pairs[2 * k + 1];
-      seg.set([x[a], y[a], x[b], y[b]], 4 * k);
-    }
-    return { x, y, seg, levels: new Map() };
+  // A fog part, little-endian: u32 nPoints | u32 nSegs | f32 x × n | f32 y × n | u32 point index × 2·nSegs.
+  // Parts are joined into one { x, y, seg } for the fog layer.
+  function fogFromBuffers(bufs) {
+    const parts = bufs.map((buf) => {
+      const dv = new DataView(buf);
+      const n = dv.getUint32(0, true),
+        m = dv.getUint32(4, true);
+      const x = new Float32Array(buf, 8, n),
+        y = new Float32Array(buf, 8 + n * 4, n);
+      const pairs = new Uint32Array(buf, 8 + n * 8, m * 2);
+      const seg = new Float32Array(m * 4);
+      for (let k = 0; k < m; k++) {
+        const a = pairs[2 * k],
+          b = pairs[2 * k + 1];
+        seg.set([x[a], y[a], x[b], y[b]], 4 * k);
+      }
+      return { x, y, seg };
+    });
+    const join = (key) => {
+      const out = new Float32Array(parts.reduce((n, p) => n + p[key].length, 0));
+      let at = 0;
+      for (const p of parts) {
+        out.set(p[key], at);
+        at += p[key].length;
+      }
+      return out;
+    };
+    return { x: join('x'), y: join('y'), seg: join('seg'), levels: new Map() };
   }
 
-  async function fetchFog(q) {
-    const res = await fetch('api/fog' + q);
+  // One fog part at the address the summary names (its content hash), so the browser keeps it for good:
+  // history (before this month) is usually already here. null when the data changed meanwhile.
+  async function fetchFogPart(summary, part) {
+    const { cutoff } = summary.fog;
+    const res = await fetch('api/fog' + query({ part, years: yearsParam(), cutoff, h: summary.fog[part] }));
+    if (res.status === 409) return null;
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || `HTTP ${res.status}`);
-    return { version: res.headers.get('x-snapshot-version'), prep: fogFromBuffer(await res.arrayBuffer()) };
+    return res.arrayBuffer();
   }
 
   let loadSeq = 0;
-  // Summary and fog for the selected years, fetched in parallel; only drawing waits for the map.
+  // Summary, then the fog parts it names; only drawing waits for the map.
   async function loadAll(fit) {
     const seq = ++loadSeq;
     const q = query({ years: yearsParam() });
-    const both = () => Promise.all([getJson('api/summary' + q), fetchFog(q)]);
-    let [summary, fogData] = await both();
-    // A recalculation finished between the two requests: fetch both again.
-    for (let i = 0; i < 3 && summary.version !== fogData.version; i++) [summary, fogData] = await both();
+    let summary, bufs;
+    for (let tries = 1; ; tries++) {
+      summary = await getJson('api/summary' + q);
+      bufs = await Promise.all(['history', 'recent'].map((part) => fetchFogPart(summary, part)));
+      if (bufs.every(Boolean)) break;
+      if (tries === 3) throw new Error('the data kept changing, reload the page');
+    }
     if (seq !== loadSeq) return false; // a newer year selection is on its way
     const gone = [...state.years].filter((y) => !summary.allYears.includes(y));
     if (gone.length) {
@@ -95,7 +115,7 @@
       for (const y of gone) state.years.delete(y);
       return loadAll(fit);
     }
-    Object.assign(state, { summary, version: summary.version, prep: fogData.prep });
+    Object.assign(state, { summary, version: summary.version, prep: fogFromBuffers(bufs) });
     const has = summary.parts.length > 0;
     document.body.classList.toggle('has-data', has);
     if (has) {
