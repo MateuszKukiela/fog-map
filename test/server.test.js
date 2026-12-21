@@ -11,8 +11,13 @@ const KEY = 'good-key';
 const AUTH = 'Basic ' + Buffer.from('me:pw').toString('base64');
 
 // Fake Immich: /api/users/me plus two pages of /api/search/metadata; rejects other keys.
+// Set server.failSearch to make photo searches fail.
 function startImmich() {
   const server = http.createServer((req, res) => {
+    if (server.failSearch && req.url !== '/api/users/me') {
+      res.writeHead(500);
+      return res.end('{"message":"Immich is down"}');
+    }
     if (req.headers['x-api-key'] !== KEY) {
       res.writeHead(401);
       return res.end('{"message":"Invalid API key"}');
@@ -55,7 +60,7 @@ test('server', async (t) => {
   const immich = await startImmich();
   const immichUrl = `http://127.0.0.1:${immich.address().port}`;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fog-map-'));
-  const { child, base } = await startApp({ DATA_DIR: dataDir, BASIC_AUTH: 'me:pw', OWNTRACKS_AUTH: 'phone:pw2' });
+  const { child, base } = await startApp({ DATA_DIR: dataDir, BASIC_AUTH: 'me:pw', OWNTRACKS_AUTH: 'phone:pw2', TZ: 'Europe/Warsaw' });
   t.after(() => {
     child.kill();
     immich.close();
@@ -119,6 +124,14 @@ test('server', async (t) => {
     assert.equal((await req('/api/immich')).status, 404);
   });
 
+  await t.test('an empty library analyzes to zeros', async () => {
+    const s = await (await req('/api/summary')).json();
+    assert.equal(s.stats.points, 0);
+    assert.deepEqual([s.countries, s.parts], [[], []]);
+    const fog = Buffer.from(await (await req('/api/fog')).arrayBuffer());
+    assert.deepEqual([fog.length, fog.readUInt32LE(0)], [8, 0]);
+  });
+
   await t.test('rejects bad input with readable errors', async () => {
     assert.deepEqual(await settings({ url: immichUrl }), [400, { error: 'Enter your API key.' }]);
     assert.equal((await settings({ url: 'ftp://x', apiKey: KEY }))[0], 400);
@@ -174,65 +187,120 @@ test('server', async (t) => {
     assert.deepEqual(await settings({ url: 'http://evil.example' }), [400, { error: 'Enter the API key again for a different server.' }]);
   });
 
-  // u32 n | f64 lat × n | f64 lng × n | f64 t × n | u8 kind × n
-  const blob = (pts) => {
-    const n = pts.length;
-    const buf = Buffer.alloc(4 + n * 25);
-    buf.writeUInt32LE(n, 0);
-    pts.forEach(([lat, lng, t, kind], i) => {
-      buf.writeDoubleLE(lat, 4 + i * 8);
-      buf.writeDoubleLE(lng, 4 + (n + i) * 8);
-      buf.writeDoubleLE(t, 4 + (2 * n + i) * 8);
-      buf[4 + n * 24 + i] = kind;
-    });
-    return buf;
-  };
-  const upload = (name, body, type = 'application/octet-stream') =>
+  const upload = (name, body, type = 'application/json') =>
     req('/api/sources', { method: 'POST', body, headers: { 'content-type': type, 'x-source-name': encodeURIComponent(name) } });
+  const fixture = (name) => fs.readFileSync(path.join(__dirname, 'fixtures', name));
+  // Stored points of a source, read back from the data dir (u32 n | f64 lat | f64 lng | f64 t | u8 kind).
+  const stored = (id) => require('node:zlib').gunzipSync(fs.readFileSync(path.join(dataDir, 'sources', id + '.bin.gz')));
+  const summary = async (q = '') => (await req('/api/summary' + q)).json();
+  // Waits until a recalculation after `version` has finished (the server debounces changes by ~2 s).
+  const nextVersion = async (version) => {
+    for (let i = 0; i < 100; i++) {
+      const s = await summary();
+      if (s.version !== version) return s;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error('no new analysis');
+  };
 
-  await t.test('stores uploaded location files', async () => {
+  await t.test('stores uploaded export files and analyzes them', async () => {
     assert.deepEqual(await (await req('/api/sources')).json(), { sources: [] });
-    const res = await upload(
-      'Timeline.json',
-      blob([
-        [52.2, 21.0, 1e12, 0],
-        [52.3, 21.1, NaN, 1],
-      ]),
-    );
+    const before = (await summary()).version;
+    const res = await upload('Timeline.json', fixture('android-timeline.json'));
     assert.equal(res.status, 201);
     const { source } = await res.json();
     assert.equal(source.name, 'Timeline.json');
-    assert.equal(source.points, 2);
+    assert.ok(source.points > 0);
+    assert.equal(stored(source.id).readUInt32LE(0), source.points);
 
-    const got = await req('/api/sources/' + source.id);
-    assert.equal(got.status, 200);
-    const back = Buffer.from(await got.arrayBuffer());
+    const s = await nextVersion(before);
+    assert.ok(s.countries.length > 0);
     assert.deepEqual(
-      back,
-      blob([
-        [52.2, 21.0, 1e12, 0],
-        [52.3, 21.1, NaN, 1],
-      ]),
+      s.parts.map((p) => [p.name, p.kind]),
+      [['Timeline.json', 'file']],
     );
-
-    const again = await req('/api/sources/' + source.id, { headers: { 'if-none-match': got.headers.get('etag') } });
-    assert.equal(again.status, 304);
   });
 
   await t.test('same file name replaces the earlier upload', async () => {
-    await upload('Timeline.json', blob([[1, 2, 3, 0]]));
+    await upload('Timeline.json', fixture('takeout-records.json'));
     const { sources } = await (await req('/api/sources')).json();
     assert.equal(sources.length, 1);
-    assert.equal(sources[0].points, 1);
   });
 
-  await t.test('rejects malformed uploads and cross-site posts', async () => {
-    assert.equal((await upload('x.json', Buffer.from('not points'))).status, 400);
-    assert.equal((await upload('x.json', blob([[95, 0, 0, 0]]))).status, 400);
-    assert.equal((await upload('x.json', blob([[0, 0, 0, 9]]))).status, 400);
-    assert.equal((await upload('', blob([[1, 2, 3, 0]]))).status, 400);
-    assert.equal((await upload('x.json', blob([[1, 2, 3, 0]]), 'text/plain')).status, 415);
-    assert.equal((await req('/api/sources/00000000-0000-0000-0000-000000000000')).status, 404);
+  await t.test('a dropped manual-places.json adds places, skipping duplicates', async () => {
+    const file = JSON.stringify({ source: 'manual', places: [{ name: 'Oslo', lat: 59.9, lng: 10.7, date: '2019-06-01' }] });
+    const first = await upload('manual-places.json', file);
+    assert.equal(first.status, 200);
+    assert.equal((await first.json()).added, 1);
+    assert.equal((await (await upload('manual-places.json', file)).json()).added, 0);
+    assert.equal((await (await req('/api/places')).json()).places.length, 1);
+    await req('/api/places', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ places: [] }) });
+  });
+
+  await t.test('rejects bad uploads and cross-site posts', async () => {
+    assert.equal((await upload('x.json', 'not json')).status, 400);
+    const empty = await upload('x.json', JSON.stringify({ hello: 1 }));
+    assert.equal(empty.status, 400);
+    assert.match((await empty.json()).error, /No location points found/);
+    assert.equal((await upload('', fixture('android-timeline.json'))).status, 400);
+    assert.equal((await upload('x.json', fixture('android-timeline.json'), 'text/plain')).status, 415);
+    assert.equal((await upload('x.json', Buffer.alloc(29), 'application/octet-stream')).status, 415, 'the old binary upload is gone');
+    assert.equal((await req('/api/sources/00000000-0000-0000-0000-000000000000', { method: 'DELETE' })).status, 404);
+  });
+
+  await t.test('serves the analysis: summary, fog, days, one day, pin trips', async () => {
+    const s = await summary();
+    const fog = await req('/api/fog');
+    assert.equal(fog.headers.get('content-encoding'), 'gzip');
+    assert.equal(fog.headers.get('x-snapshot-version'), s.version);
+    const buf = Buffer.from(await fog.arrayBuffer());
+    const n = buf.readUInt32LE(0),
+      segs = buf.readUInt32LE(4);
+    assert.equal(n, s.stats.points);
+    assert.equal(buf.length, 8 + n * 8 + segs * 8);
+    for (let k = 0; k < segs * 2; k++) assert.ok(buf.readUInt32LE(8 + n * 8 + k * 4) < n);
+
+    const again = await req('/api/fog', { headers: { 'if-none-match': fog.headers.get('etag') } });
+    assert.equal(again.status, 304);
+
+    const days = await (await req('/api/days?tz=Europe/Warsaw')).json();
+    assert.ok(days.length > 0 && days.every((d) => Number.isFinite(d.day) && d.km >= 0));
+    const day = await (await req(`/api/day?tz=Europe/Warsaw&d=${days[0].day}`)).json();
+    assert.ok(day.track.t.length > 0 && day.line.t.length > 0);
+    assert.equal((await req('/api/day?tz=Europe/Warsaw&d=0')).status, 404);
+
+    if (s.cities.length) {
+      const trips = await (await req(`/api/pin-trips?city=${s.cities[0].id}&tz=Europe/Warsaw`)).json();
+      assert.ok(trips.trips.length > 0 && /^\d{4}-\d{2}-\d{2}$/.test(trips.trips[0][0]));
+    }
+  });
+
+  await t.test('rejects bad query params; a year without data is empty, not an error', async () => {
+    for (const q of [
+      '/api/summary?years=abc',
+      '/api/days?tz=Mars/Base',
+      '/api/day?d=yesterday',
+      '/api/pin-trips?lat=95&lng=0',
+      '/api/towns/near?lat=1',
+    ]) {
+      const res = await req(q);
+      assert.equal(res.status, 400, q);
+      assert.equal(typeof (await res.json()).error, 'string');
+    }
+    const s = await summary('?years=1999');
+    assert.equal(s.stats.points, 0);
+    assert.deepEqual(s.countries, []);
+  });
+
+  await t.test('searches towns', async () => {
+    assert.equal((await (await req('/api/towns?q=warsa')).json())[0][0], 'Warsaw');
+    assert.equal((await (await req('/api/towns/near?lat=52.23&lng=21.01')).json())[0], 'Warsaw');
+    assert.deepEqual(await (await req('/api/towns?q=w')).json(), []);
+  });
+
+  await t.test('no longer serves the geography files', async () => {
+    for (const f of ['/countries.js', '/towns.js', '/cities.js', '/airports.js', '/tcc.js']) assert.equal((await req(f)).status, 404, f);
+    assert.equal((await req('/parser.js')).status, 200);
   });
 
   await t.test('deletes a file', async () => {
@@ -284,20 +352,30 @@ test('server', async (t) => {
     const { sources } = await (await req('/api/sources')).json();
     const src = sources.find((s) => s.name === 'OwnTracks');
     assert.equal(src.points, 3);
-    const back = Buffer.from(await (await req('/api/sources/' + src.id)).arrayBuffer());
-    assert.deepEqual(
-      back.subarray(0, 4 + 8),
-      blob([
-        [52.2, 21.0, 1700000000000, 0],
-        [0, 0, 0, 0],
-        [0, 0, 0, 0],
-      ]).subarray(0, 4 + 8),
-    );
+    const back = stored(src.id);
+    assert.equal(back.readUInt32LE(0), 3);
+    assert.equal(back.readDoubleLE(4), 52.2);
     assert.equal(back.readDoubleLE(4 + 2 * 3 * 8), 1700000000000);
     assert.equal(back.length, 4 + 3 * 25);
     const { owntracks } = await (await req('/api/settings')).json();
     assert.equal(owntracks.points, 3);
     assert.ok(!JSON.stringify(owntracks).includes('pw2'));
+  });
+
+  await t.test('Sync now adds Immich photos; a failed sync shows in the summary', async () => {
+    const before = (await summary()).version;
+    const ok = await req('/api/immich/sync', { method: 'POST', headers: { 'content-type': 'application/json' } });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { photos: 2 });
+    let s = await nextVersion(before);
+    while (!s.parts.some((p) => p.kind === 'immich')) s = await nextVersion(s.version);
+    assert.equal(s.immichError, null);
+
+    immich.failSearch = true;
+    const bad = await req('/api/immich/sync', { method: 'POST', headers: { 'content-type': 'application/json' } });
+    immich.failSearch = false;
+    assert.equal(bad.status, 502);
+    assert.equal(typeof (await summary()).immichError, 'string');
   });
 
   await t.test('disconnect deletes the key', async () => {

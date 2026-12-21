@@ -6,7 +6,7 @@ import { decodePoints } from './library.mjs';
 
 const require = createRequire(import.meta.url);
 const { buildSegments, distanceM, parse, merge } = require('./parser.js');
-const { stats } = require('./fog.js');
+const { stats, mercX, mercY } = require('./fog.js');
 const { byDay, track, smooth } = require('./day.js');
 
 // ---------- countries (Natural Earth borders, countries.js) ----------
@@ -414,7 +414,7 @@ function isStop(fixes) {
 }
 
 const townGrids = new WeakMap();
-function nearestTown(geo, lat, lng, maxM) {
+export function nearestTown(geo, lat, lng, maxM) {
   let townGrid = townGrids.get(geo.TOWNS);
   if (!townGrid) {
     townGrid = new Map();
@@ -643,4 +643,65 @@ export function mergeInputs({ files, places, immichJson }) {
   const merged = parts.length === 0 ? empty : parts.length === 1 ? parts[0].data : merge(parts.map((p) => p.data));
   const data = { lat: merged.lat, lng: merged.lng, t: merged.t, kind: merged.kind };
   return { data, parts: parts.map(({ data: d, ...p }) => ({ ...p, points: d.lat.length })) };
+}
+
+// ---------- fog geometry for the browser ----------
+
+// Little-endian: u32 nPoints | u32 nSegs | f32 x × n | f32 y × n | u32 segIndex × 2·nSegs.
+// x/y in Web Mercator 0..1 (f32 ≈ 2.4 m, finer than the top fog level); segments as point index pairs.
+// The same points and segments prepare() draws: included points, segments with both ends included.
+export function fogBuffer(data, core, years) {
+  const include = includeFor(data, core.credible, years);
+  const at = new Int32Array(include.length).fill(-1);
+  let n = 0;
+  for (let i = 0; i < include.length; i++) if (include[i]) at[i] = n++;
+  const segs = [];
+  for (let k = 0; k < core.segments.length; k += 2) {
+    const a = at[core.segments[k]],
+      b = at[core.segments[k + 1]];
+    if (a >= 0 && b >= 0) segs.push(a, b);
+  }
+  const buf = Buffer.alloc(8 + n * 8 + segs.length * 4);
+  buf.writeUInt32LE(n, 0);
+  buf.writeUInt32LE(segs.length / 2, 4);
+  const x = new Float32Array(buf.buffer, buf.byteOffset + 8, n);
+  const y = new Float32Array(buf.buffer, buf.byteOffset + 8 + n * 4, n);
+  for (let i = 0; i < include.length; i++) {
+    if (at[i] < 0) continue;
+    x[at[i]] = mercX(data.lng[i]);
+    y[at[i]] = mercY(data.lat[i]);
+  }
+  new Uint32Array(buf.buffer, buf.byteOffset + 8 + n * 8, segs.length).set(segs);
+  return buf;
+}
+
+// ---------- town search (Places dialog) ----------
+
+// Letters NFD can't split.
+const FOLD = { ø: 'o', æ: 'ae', œ: 'oe', ß: 'ss', ł: 'l', đ: 'd', ð: 'd', þ: 'th', ı: 'i' };
+const norm = (s) =>
+  s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[øæœßłđðþı]/g, (c) => FOLD[c]);
+const searchIndexes = new WeakMap();
+
+// Up to 8 towns whose name (or a word in it) starts with q: exact name first, then capitals, then bigger.
+export function searchTowns(geo, q) {
+  if (!searchIndexes.has(geo.TOWNS)) {
+    searchIndexes.set(
+      geo.TOWNS,
+      geo.TOWNS.map((t) => [norm(t[0]), t]),
+    );
+  }
+  const nq = norm(String(q).trim());
+  if (nq.length < 2) return [];
+  const hits = [];
+  for (const [name, t] of searchIndexes.get(geo.TOWNS)) {
+    const at = name.indexOf(nq);
+    if (at === 0 || (at > 0 && name[at - 1] === ' ')) hits.push([t, (name === nq ? 4 : 0) + (at === 0 ? 2 : 0) + t[5], t[4]]);
+  }
+  hits.sort((a, b) => b[1] - a[1] || b[2] - a[2]);
+  return hits.slice(0, 8).map((h) => h[0]);
 }

@@ -18,11 +18,17 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 //                                (the saved copy is served meanwhile, so pages never wait for a sync).
 //   PORT=8080
 import http from 'node:http';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync, gzipSync } from 'node:zlib';
+import { dayDetail, dayList, fogBuffer, nearestTown, pinTrips, searchTowns, summarize } from './analysis.mjs';
+import { Analyzer } from './analyzer.mjs';
+import { loadGeo } from './geo.mjs';
 import { checkImmich, fetchImmichPhotos, normalizeUrl } from './immich.mjs';
-import { Library, MAX_POINTS, maxBlobBytes, validatePlaces, validatePoints } from './library.mjs';
+import { encodePoints, Library, validatePlaces, validatePoints } from './library.mjs';
+
+const { parse } = createRequire(import.meta.url)('./parser.js');
 
 const PORT = process.env.PORT ? Number(process.env.PORT) : 8080;
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -93,6 +99,18 @@ function requireType(req, type) {
 }
 
 const library = new Library(DATA_DIR);
+const geo = loadGeo();
+const MAX_UPLOAD_BYTES = 512e6; // a raw export file; JSON.parse needs it as one string (V8 caps strings at ~536 MB)
+const NO_POINTS =
+  'No location points found. Expected Timeline.json, location-history.json, Records.json, immich-photos.json or manual-places.json.';
+
+// Everything the analysis reads: every stored file, the places, and the last Immich sync.
+async function loadInputs() {
+  const files = [];
+  for (const s of library.sources) files.push({ id: s.id, name: s.name, blob: gunzipSync(await readFile(library.blobPath(s.id))) });
+  return { files, places: library.places, immichJson: immich && cache ? cache.body : null };
+}
+const analyzer = new Analyzer({ load: loadInputs });
 const sendJson = (res, status, body) => send(res, status, 'application/json', JSON.stringify(body));
 
 // /api/sources[/<id>] and /api/places. Returns false when the path isn't one of them.
@@ -100,16 +118,39 @@ async function handleLibrary(req, res, pathname) {
   if (pathname === '/api/sources') {
     if (req.method === 'GET') return sendJson(res, 200, { sources: library.sources });
     if (req.method === 'POST') {
-      requireType(req, 'application/octet-stream');
+      // The raw export file; the server reads it. shortcut: parsed on the main thread, so a huge upload
+      // delays other requests for a few seconds; move parsing to a worker if uploads get that big.
+      requireType(req, 'application/json');
       let name = '';
       try {
         name = decodeURIComponent(req.headers['x-source-name'] || '').trim();
       } catch {}
       if (!name || name.length > 200) throw httpError(400, 'The file needs a name (up to 200 characters).');
-      const blob = await readBody(req, maxBlobBytes(MAX_POINTS));
+      let json;
+      try {
+        json = JSON.parse((await readBody(req, MAX_UPLOAD_BYTES)).toString('utf8'));
+      } catch (err) {
+        throw err.status ? err : httpError(400, `${name} is not valid JSON.`);
+      }
+      const d = parse(json);
+      if (!d.lat.length) throw httpError(400, NO_POINTS);
+      if (d.format === 'manual') {
+        // A manual-places.json adds its places to the list (exact duplicates are skipped).
+        const key = (p) => [p.name, p.lat, p.lng, p.date, p.to || ''].join('|');
+        const have = new Set(library.places.map(key));
+        const fresh = json.places.filter((p) => !have.has(key(p)));
+        const [places, error] = validatePlaces([...library.places, ...fresh]);
+        if (error) throw httpError(400, error);
+        await library.setPlaces(places);
+        analyzer.trigger('edit');
+        return sendJson(res, 200, { places, added: fresh.length });
+      }
+      const blob = encodePoints(d);
       const invalid = validatePoints(blob);
       if (invalid) throw httpError(400, invalid);
-      return sendJson(res, 201, { source: await library.put(name, blob), sources: library.sources });
+      const source = await library.put(name, blob);
+      analyzer.trigger('edit');
+      return sendJson(res, 201, { source, sources: library.sources });
     }
     throw httpError(405, 'Method not allowed');
   }
@@ -118,23 +159,9 @@ async function handleLibrary(req, res, pathname) {
   if (m) {
     const source = library.get(m[1]);
     if (!source) throw httpError(404, 'No such file.');
-    if (req.method === 'GET') {
-      const etag = `"${source.updatedAt}"`;
-      const headers = { ...SECURITY_HEADERS, etag, 'cache-control': 'no-cache', 'content-type': 'application/octet-stream' };
-      if (req.headers['if-none-match'] === etag) {
-        res.writeHead(304, headers);
-        return res.end();
-      }
-      const gz = await readFile(library.blobPath(source.id));
-      if (/\bgzip\b/.test(req.headers['accept-encoding'] || '')) {
-        res.writeHead(200, { ...headers, 'content-encoding': 'gzip', vary: 'accept-encoding' });
-        return res.end(gz);
-      }
-      res.writeHead(200, { ...headers, vary: 'accept-encoding' });
-      return res.end(gunzipSync(gz));
-    }
     if (req.method === 'DELETE') {
       await library.remove(source.id);
+      analyzer.trigger('edit');
       return sendJson(res, 200, { sources: library.sources });
     }
     throw httpError(405, 'Method not allowed');
@@ -147,6 +174,7 @@ async function handleLibrary(req, res, pathname) {
       const [places, error] = validatePlaces((await readJson(req, 2_000_000)).places);
       if (error) throw httpError(400, error);
       await library.setPlaces(places);
+      analyzer.trigger('edit');
       return sendJson(res, 200, { places });
     }
     throw httpError(405, 'Method not allowed');
@@ -195,11 +223,6 @@ const STATIC = {
       'parser.js',
       'fog.js',
       'day.js',
-      'countries.js',
-      'airports.js',
-      'tcc.js',
-      'cities.js',
-      'towns.js',
       'icon.svg',
       'manifest.webmanifest',
       'vendor/maplibre-gl/maplibre-gl.js',
@@ -258,11 +281,14 @@ async function ownTracks(req) {
     t = Number(msg.tst) * 1000;
   if (!(lat >= -90 && lat <= 90) || !(lng >= -180 && lng <= 180) || !Number.isFinite(t)) throw httpError(400, 'Invalid location.');
   await library.append(OWNTRACKS_SOURCE, [[lat, lng, t]]);
+  analyzer.trigger('ping');
 }
 
 let cache = null; // { at, url, body }, also saved to IMMICH_CACHE_FILE so a restart doesn't mean a 15 s sync
 let inflight = null;
 let generation = 0; // bumped on every settings change so a slow old fetch can't overwrite new data
+let immichError = null; // the last sync's error, shown in the panel
+let immichPhotos = 0;
 
 async function loadImmichCache() {
   try {
@@ -277,6 +303,8 @@ function resetImmich() {
   generation++;
   cache = null;
   inflight = null;
+  immichError = null;
+  analyzer.trigger('edit');
   rm(IMMICH_CACHE_FILE, { force: true }).catch(() => {});
 }
 
@@ -289,12 +317,19 @@ function syncImmich() {
         const body = JSON.stringify(data);
         if (gen === generation) {
           cache = { at: Date.now(), url: immich.url, body };
+          immichError = null;
+          immichPhotos = data.photos.length;
+          analyzer.trigger('edit');
           await mkdir(DATA_DIR, { recursive: true })
             .then(() => writeFile(IMMICH_CACHE_FILE, JSON.stringify(cache), { mode: 0o600 }))
             .catch((err) => console.error('Could not save the Immich cache:', err.message));
         }
         console.log(`Immich: ${data.photos.length} geotagged photos in ${((Date.now() - started) / 1000).toFixed(1)} s`);
         return body;
+      })
+      .catch((err) => {
+        if (gen === generation) immichError = err.message;
+        throw err;
       })
       .finally(() => {
         if (gen === generation) inflight = null;
@@ -317,10 +352,11 @@ function send(res, status, type, body) {
 }
 
 // A { body, gz } pair, gzipped when the browser takes it.
-function sendGzip(req, res, type, { body, gz }, cacheControl = 'no-cache') {
+function sendGzip(req, res, type, { body, gz }, cacheControl = 'no-cache', extra = {}) {
   const zip = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
   res.writeHead(200, {
     ...SECURITY_HEADERS,
+    ...extra,
     'content-type': type,
     'cache-control': cacheControl,
     vary: 'accept-encoding',
@@ -329,6 +365,95 @@ function sendGzip(req, res, type, { body, gz }, cacheControl = 'no-cache') {
   res.end(zip ? gz : body);
 }
 let immichGzip = { body: null, gz: null }; // the last Immich JSON served, gzipped once per sync
+
+// ---------- analysis endpoints: answers from the latest snapshot ----------
+
+const ANALYSIS_PATHS = new Set(['/api/summary', '/api/fog', '/api/days', '/api/day', '/api/pin-trips']);
+const processZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+let responses = { version: null, byTag: new Map() }; // gzipped answers for the current snapshot
+
+function yearsParam(p) {
+  const y = p.get('years') || '';
+  if (y && !/^\d{4}(,\d{4})*$/.test(y)) throw httpError(400, 'years must look like 2024,2025.');
+  return y ? new Set(y.split(',').map(Number)) : null;
+}
+function tzParam(p) {
+  const tz = p.get('tz') || processZone;
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: tz });
+  } catch {
+    throw httpError(400, `Unknown time zone: ${tz}`);
+  }
+  return tz;
+}
+function numParam(p, name, min, max) {
+  const raw = p.get(name);
+  const v = Number(raw);
+  if (raw === null || raw === '' || !(v >= min && v <= max)) throw httpError(400, `${name} is missing or out of range.`);
+  return v;
+}
+
+// Builds [type, body, extra headers] for one analysis request; throws httpError for bad input.
+function analysisAnswer(snap, pathname, p) {
+  const { data, core } = snap;
+  const years = yearsParam(p);
+  const json = (v) => ['application/json', JSON.stringify(v), {}];
+  switch (pathname) {
+    case '/api/summary':
+      return json({
+        version: snap.version,
+        immichError,
+        parts: snap.parts,
+        ...(years ? summarize(data, core, geo, years) : snap.summaryAll),
+      });
+    case '/api/fog':
+      return ['application/octet-stream', fogBuffer(data, core, years), { 'x-snapshot-version': snap.version }];
+    case '/api/days':
+      return json(dayList(data, core, years, tzParam(p)));
+    case '/api/day': {
+      const d = p.get('d');
+      if (!/^-?\d+$/.test(d || '')) throw httpError(400, 'd must be a time in milliseconds.');
+      const day = dayDetail(data, core, Number(d), tzParam(p), years);
+      if (!day) throw httpError(404, 'No points on that day.');
+      return json(day);
+    }
+    case '/api/pin-trips': {
+      const pin = p.has('city')
+        ? { city: numParam(p, 'city', 0, geo.CITIES.length - 1) }
+        : { lat: numParam(p, 'lat', -90, 90), lng: numParam(p, 'lng', -180, 180) };
+      return json(pinTrips(data, core, geo, pin, years, tzParam(p)));
+    }
+  }
+}
+
+async function handleAnalysis(req, res, url) {
+  if (req.method !== 'GET') throw httpError(405, 'Method not allowed');
+  const p = url.searchParams;
+  if (url.pathname === '/api/towns') return sendJson(res, 200, searchTowns(geo, p.get('q') || ''));
+  if (url.pathname === '/api/towns/near') {
+    return sendJson(res, 200, nearestTown(geo, numParam(p, 'lat', -90, 90), numParam(p, 'lng', -180, 180), 30000));
+  }
+  const snap = await analyzer.current();
+  // The Immich error is in the summary but changes without a new snapshot, so it's part of the key.
+  const state = snap.version + '|' + (immichError || '');
+  if (responses.version !== state) responses = { version: state, byTag: new Map() };
+  const hash = createHash('sha1')
+    .update(state + url.pathname + url.search)
+    .digest('hex')
+    .slice(0, 12);
+  const tag = `"${snap.version}-${hash}"`;
+  if (req.headers['if-none-match'] === tag) {
+    res.writeHead(304, { ...SECURITY_HEADERS, etag: tag, 'cache-control': 'no-cache' });
+    return res.end();
+  }
+  let answer = responses.byTag.get(tag);
+  if (!answer) {
+    const [type, body, extra] = analysisAnswer(snap, url.pathname, p);
+    answer = { type, extra, ...withGzip(Buffer.from(body)) };
+    if (responses.byTag.size < 50) responses.byTag.set(tag, answer);
+  }
+  sendGzip(req, res, answer.type, answer, 'no-cache', { ...answer.extra, etag: tag });
+}
 
 const server = http.createServer(async (req, res) => {
   // Health check for Docker/orchestrators: no login, no data.
@@ -392,6 +517,31 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (ANALYSIS_PATHS.has(url.pathname) || url.pathname === '/api/towns' || url.pathname === '/api/towns/near') {
+    try {
+      await handleAnalysis(req, res, url);
+    } catch (err) {
+      if (!err.status) console.error('Analysis:', err);
+      sendJson(res, err.status || 500, { error: err.status ? err.message : 'Could not compute. Check the server log.' });
+    }
+    return;
+  }
+
+  // Settings "Save" and "Sync now": wait for a sync and report the photo count.
+  if (url.pathname === '/api/immich/sync') {
+    if (req.method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed' });
+    if (!(req.headers['content-type'] || '').startsWith('application/json'))
+      return sendJson(res, 415, { error: 'Expected application/json' });
+    if (!immich) return sendJson(res, 404, { error: 'Immich not configured' });
+    try {
+      await syncImmich();
+      return sendJson(res, 200, { photos: immichPhotos });
+    } catch (err) {
+      console.error('Immich:', err.message);
+      return sendJson(res, 502, { error: err.message });
+    }
+  }
+
   if (url.pathname === '/api/immich') {
     if (!immich) return send(res, 404, 'application/json', '{"error":"Immich not configured"}');
     try {
@@ -421,7 +571,12 @@ server.listen(PORT, () => {
       (expectedAuth ? ', login required' : ''),
   );
   if (!expectedAuth) console.warn('No BASIC_AUTH set: anyone who can reach this port can see your photo locations and change settings.');
-  if (immich) immichJson(false).catch((err) => console.error('Immich:', err.message)); // warm the cache
+  // Photos refresh on a timer, not on page visits; the first analysis runs right away.
+  if (immich && (!cache || Date.now() - cache.at >= REFRESH_MS)) syncImmich().catch((err) => console.error('Immich:', err.message));
+  setInterval(() => {
+    if (immich) syncImmich().catch((err) => console.error('Immich:', err.message));
+  }, REFRESH_MS).unref();
+  analyzer.current().catch(() => {});
 });
 
 // Stop cleanly on `docker stop` / Ctrl-C instead of waiting to be killed.

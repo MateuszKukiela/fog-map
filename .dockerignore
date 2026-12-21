@@ -14,5 +14,9 @@
 !immich.mjs
 !server.mjs
 !library.mjs
+!geo.mjs
+!analysis.mjs
+!analysis-worker.mjs
+!analyzer.mjs
 !vendor/maplibre-gl/
 !docker-entrypoint.sh

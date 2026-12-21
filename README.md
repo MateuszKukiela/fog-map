@@ -131,7 +131,8 @@ Everything can be set in the page. Environment variables are optional:
 | `BASIC_AUTH` | — | `user:password` login for the whole site. **Set it whenever anyone else can reach the page.** |
 | `OWNTRACKS_AUTH` | — | `user:password` for `/api/owntracks` only (the phone app). Without it, `BASIC_AUTH` applies there. |
 | `IMMICH_URL`, `IMMICH_API_KEY` | — | Starting values for the Immich connection. Settings saved in the page take precedence. |
-| `IMMICH_REFRESH_HOURS` | `6` | After this long, Immich results are refreshed in the background; the saved copy is served meanwhile. |
+| `IMMICH_REFRESH_HOURS` | `6` | How often the server refreshes Immich photo locations in the background. |
+| `TZ` | container default (UTC) | Time zone for days and years in the panel, e.g. `Europe/Warsaw`. The day view uses each viewer's own time zone. |
 | `DATA_DIR` | `/data` | Settings, uploaded location data and places. Mount a volume here and back it up. |
 | `PORT` | `8080` | HTTP port inside the container. |
 
@@ -184,19 +185,24 @@ the git hook once with `uv tool install pre-commit && pre-commit install`. Biome
 configured in `biome.json`) runs in pre-commit's own Node environment, so the project still has no npm
 dependencies.
 
-`index.html` also works opened straight from disk; then drop files on it, and export Immich photos with
-`IMMICH_URL=… IMMICH_API_KEY=… node immich-export.mjs`.
+Fog Map runs only through `server.mjs`: the server reads uploaded exports, works out countries, cities
+and the rest once whenever the data changes (in a worker thread), and the page shows the results. To add
+Immich photos without connecting the server to Immich, run `IMMICH_URL=… IMMICH_API_KEY=… node immich-export.mjs`
+and drop the `immich-photos.json` it writes on the page.
 
 | File | What it does |
 |---|---|
-| `server.mjs` | HTTP server: static files, settings, Immich sync, login |
+| `server.mjs` | HTTP server: API, static files, settings, Immich sync, login |
+| `analysis.mjs` | Countries, territories, cities, noise cleanup, pins, days, fog geometry |
+| `analyzer.mjs`, `analysis-worker.mjs` | Recalculates the analysis in a worker thread when data changes |
+| `geo.mjs` | Loads the bundled reference data on the server |
 | `library.mjs` | Server-side storage for uploaded location data and places |
 | `immich.mjs` | Immich API client (shared with `immich-export.mjs`) |
 | `parser.js` | Reads every supported export format |
 | `fog.js` | Fog rendering and exploration statistics |
 | `day.js` | Day view: points per day, route, stops |
-| `app.js` | UI, counters, pins, noise cleanup |
-| `countries.js`, `tcc.js`, `cities.js`, `towns.js`, `airports.js` | Bundled reference data |
+| `app.js` | UI: map, panel, day view, dialogs |
+| `countries.js`, `tcc.js`, `cities.js`, `towns.js`, `airports.js` | Bundled reference data (server only) |
 | `vendor/maplibre-gl/` | [MapLibre GL JS](https://maplibre.org) 4.7.1 (BSD-3-Clause), bundled so pages load no third-party scripts |
 
 ## Data sources
