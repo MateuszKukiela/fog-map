@@ -1,23 +1,23 @@
 // Checks analysis.mjs against a golden captured from the old browser code (capture.mjs).
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
 import { before, test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
-import { analyze, dayDetail, dayList, pinTrips, summarize } from '../../analysis.mjs';
+import { analyze, dayDetail, dayList, mergeInputs, pinTrips, summarize } from '../../analysis.mjs';
 import { loadGeo } from '../../geo.mjs';
-import { decodePoints, Library } from '../../library.mjs';
+import { Library } from '../../library.mjs';
 
-const { parse, merge } = createRequire(import.meta.url)('../../parser.js');
-
-// The page's part order: files in sources.json order, then places (app.js loadLibrary).
-export async function loadDataDir(dir) {
+// Inputs as the server gathers them (files in sources.json order, then places).
+export async function inputsOf(dir) {
   const lib = new Library(dir);
   await lib.load();
-  const parts = [];
-  for (const s of lib.sources) parts.push(decodePoints(gunzipSync(await readFile(lib.blobPath(s.id)))));
-  if (lib.places.length) parts.push(parse({ source: 'manual', places: lib.places }));
-  return parts.length === 1 ? parts[0] : merge(parts);
+  const files = [];
+  for (const s of lib.sources) files.push({ id: s.id, name: s.name, blob: gunzipSync(await readFile(lib.blobPath(s.id))) });
+  return { files, places: lib.places, immichJson: null };
+}
+
+export async function loadDataDir(dir) {
+  return mergeInputs(await inputsOf(dir)).data;
 }
 
 const NOT_SELECTIONS = new Set(['locale', 'abroadByYear', 'countriesByYear', 'days']);

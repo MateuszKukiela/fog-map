@@ -2,8 +2,10 @@
 // computed on the server. Moved from app.js unchanged in behavior; `geo` comes from geo.mjs.
 import { createRequire } from 'node:module';
 
+import { decodePoints } from './library.mjs';
+
 const require = createRequire(import.meta.url);
-const { buildSegments, distanceM } = require('./parser.js');
+const { buildSegments, distanceM, parse, merge } = require('./parser.js');
 const { stats } = require('./fog.js');
 const { byDay, track, smooth } = require('./day.js');
 
@@ -620,4 +622,25 @@ export function dayDetail(data, core, d, tz, years) {
   const line = smooth(tr);
   const plain = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, ArrayBuffer.isView(v) ? Array.from(v) : v]));
   return { track: plain(tr), line: plain(line) };
+}
+
+// ---------- merging the sources ----------
+
+export const IMMICH_PART = 'Immich (live)';
+
+// All sources combined the way the page used to: files (index order), then places, then Immich.
+// One part is used as-is; two or more go through merge(), which drops exact duplicates.
+export function mergeInputs({ files, places, immichJson }) {
+  const parts = files.map((f) => ({
+    name: f.name,
+    kind: 'file',
+    id: f.id,
+    data: decodePoints(Buffer.from(f.blob.buffer, f.blob.byteOffset, f.blob.byteLength)),
+  }));
+  if (places.length) parts.push({ name: 'Places', kind: 'places', data: parse({ source: 'manual', places }) });
+  if (immichJson) parts.push({ name: IMMICH_PART, kind: 'immich', data: parse(JSON.parse(immichJson)) });
+  const empty = { lat: new Float64Array(), lng: new Float64Array(), t: new Float64Array(), kind: new Uint8Array() };
+  const merged = parts.length === 0 ? empty : parts.length === 1 ? parts[0].data : merge(parts.map((p) => p.data));
+  const data = { lat: merged.lat, lng: merged.lng, t: merged.t, kind: merged.kind };
+  return { data, parts: parts.map(({ data: d, ...p }) => ({ ...p, points: d.lat.length })) };
 }
