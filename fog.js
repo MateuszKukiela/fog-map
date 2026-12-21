@@ -92,8 +92,25 @@
   function stats(data, segPairs, include) {
     const KIND_VISIT = 1;
     const n = 2 ** STATS_LEVEL;
-    const cells = new Set();
-    const addCell = (x, y) => cells.add(Math.floor(x * n) * n + Math.floor(y * n));
+    // Cells as column -> Set of rows: one ix * n + iy key would pass 2^31 and make every add allocate.
+    const cols = new Map();
+    let lastX = -1,
+      lastY = -1,
+      col = null;
+    const addCell = (x, y) => {
+      const ix = Math.floor(x * n),
+        iy = Math.floor(y * n);
+      if (ix !== lastX) {
+        lastX = ix;
+        col = cols.get(ix);
+        if (!col) {
+          col = new Set();
+          cols.set(ix, col);
+        }
+      } else if (iy === lastY) return; // half-cell steps along a route mostly repeat the last cell
+      lastY = iy;
+      col.add(iy);
+    };
 
     const places = new Set();
     const pn = 2 ** PLACES_LEVEL;
@@ -138,10 +155,11 @@
 
     let areaM2 = 0;
     const side = EARTH_CIRCUMFERENCE_M / n;
-    for (const key of cells) {
-      const iy = key % n;
-      const cos = Math.cos((latFromMercY((iy + 0.5) / n) * Math.PI) / 180);
-      areaM2 += (side * cos) ** 2;
+    for (const rows of cols.values()) {
+      for (const iy of rows) {
+        const cos = Math.cos((latFromMercY((iy + 0.5) / n) * Math.PI) / 180);
+        areaM2 += (side * cos) ** 2;
+      }
     }
 
     return {

@@ -20,7 +20,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { checkImmich, fetchImmichPhotos, normalizeUrl } from './immich.mjs';
 import { Library, MAX_POINTS, maxBlobBytes, validatePlaces, validatePoints } from './library.mjs';
 
@@ -221,6 +221,14 @@ const TYPES = {
   '.svg': 'image/svg+xml',
   '.webmanifest': 'application/manifest+json',
 };
+// Static files are fixed for the life of the process (ASSET_VERSION already hashed them), so they're
+// read and gzipped once: towns.js + countries.js alone are 4.5 MB raw, 1.7 MB gzipped.
+const withGzip = (body) => ({ body, gz: gzipSync(body) });
+const STATIC_BODIES = new Map();
+for (const f of new Set(Object.values(STATIC))) {
+  const body = await readFile(path.join(ROOT, f));
+  STATIC_BODIES.set(f, withGzip(f === 'index.html' ? versionAssets(body) : body));
+}
 const SECURITY_HEADERS = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'same-origin',
@@ -308,6 +316,20 @@ function send(res, status, type, body) {
   res.end(body);
 }
 
+// A { body, gz } pair, gzipped when the browser takes it.
+function sendGzip(req, res, type, { body, gz }, cacheControl = 'no-cache') {
+  const zip = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+  res.writeHead(200, {
+    ...SECURITY_HEADERS,
+    'content-type': type,
+    'cache-control': cacheControl,
+    vary: 'accept-encoding',
+    ...(zip && { 'content-encoding': 'gzip' }),
+  });
+  res.end(zip ? gz : body);
+}
+let immichGzip = { body: null, gz: null }; // the last Immich JSON served, gzipped once per sync
+
 const server = http.createServer(async (req, res) => {
   // Health check for Docker/orchestrators: no login, no data.
   if (req.url === '/healthz') return send(res, 200, 'text/plain', 'ok');
@@ -373,7 +395,9 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/immich') {
     if (!immich) return send(res, 404, 'application/json', '{"error":"Immich not configured"}');
     try {
-      return send(res, 200, 'application/json', await immichJson(url.searchParams.has('refresh')));
+      const body = await immichJson(url.searchParams.has('refresh'));
+      if (immichGzip.body !== body) immichGzip = withGzip(body);
+      return sendGzip(req, res, 'application/json', immichGzip);
     } catch (err) {
       console.error('Immich:', err.message);
       return send(res, 502, 'application/json', JSON.stringify({ error: err.message }));
@@ -382,12 +406,9 @@ const server = http.createServer(async (req, res) => {
 
   const file = STATIC[url.pathname];
   if (!file || req.method !== 'GET') return send(res, 404, 'text/plain', 'Not found');
-  try {
-    const body = await readFile(path.join(ROOT, file));
-    send(res, 200, TYPES[path.extname(file)], file === 'index.html' ? versionAssets(body) : body);
-  } catch {
-    send(res, 500, 'text/plain', 'Server error');
-  }
+  // index.html names each release's files by hash, so a versioned URL never changes.
+  const cacheControl = url.searchParams.get('v') === ASSET_VERSION ? 'public, max-age=31536000, immutable' : 'no-cache';
+  sendGzip(req, res, TYPES[path.extname(file)], STATIC_BODIES.get(file), cacheControl);
 });
 
 await loadSettings();

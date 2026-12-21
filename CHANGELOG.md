@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-21
+
+### Changed
+
+- Faster first load: app files and Immich photo locations are sent gzipped (about 11 MB down to 3 MB), and app files are cached by the browser between visits.
+- Explored-area stats compute about a third faster.
+
 ## [1.7.0] - 2026-12-21
 
 ### Added

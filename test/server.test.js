@@ -100,7 +100,12 @@ test('server', async (t) => {
     const versioned = /src="app\.js\?v=([0-9a-f]{10})"/.exec(html);
     assert.ok(versioned, 'scripts get a versioned URL');
     assert.match(html, /href="vendor\/maplibre-gl\/maplibre-gl\.css\?v=/);
-    assert.equal((await req('/app.js?v=' + versioned[1])).status, 200);
+    const asset = await req('/app.js?v=' + versioned[1]);
+    assert.equal(asset.status, 200);
+    assert.match(asset.headers.get('cache-control'), /immutable/, 'versioned files are cached');
+    assert.equal(asset.headers.get('content-encoding'), 'gzip');
+    assert.equal((await req('/')).headers.get('cache-control'), 'no-cache', 'the page itself is not');
+    assert.equal((await req('/app.js?v=old')).headers.get('cache-control'), 'no-cache');
     for (const p of ['/Timeline.json', '/server.mjs', '/package.json', '/../server.mjs', '/data/settings.json']) {
       assert.equal((await req(p)).status, 404, p);
     }
@@ -148,7 +153,9 @@ test('server', async (t) => {
   });
 
   await t.test('serves photo locations from Immich', async () => {
-    const body = await (await req('/api/immich')).json();
+    const res = await req('/api/immich');
+    assert.equal(res.headers.get('content-encoding'), 'gzip');
+    const body = await res.json();
     assert.equal(body.source, 'immich');
     assert.deepEqual(
       body.photos.map((p) => [p.lat, p.lng]),
