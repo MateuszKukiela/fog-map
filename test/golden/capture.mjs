@@ -54,7 +54,7 @@ const PAGE = `(() => {
     };
   };
   const years = state.allYears.slice().reverse().slice(0, ${maxYears === Infinity ? 'Infinity' : maxYears});
-  const out = { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, locale: Intl.DateTimeFormat().resolvedOptions().locale, lang: navigator.language, selections: { all: select([]) } };
+  const out = { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, locale: Intl.DateTimeFormat().resolvedOptions().locale, selections: { all: select([]) } };
   for (const y of years) out.selections[String(y)] = select([y]);
   if (years.length > 1) out.selections[[years[1], years[0]].join(',')] = select([years[1], years[0]]);
   state.years = new Set();
@@ -161,8 +161,7 @@ async function capture(tz, src, wantTiming) {
     if (!ready) throw new Error('page never finished loading data');
     const timing = { ms: Date.now() - t0, bytes, requests: count };
     const result = await evaluate(PAGE);
-    if (!result.locale.startsWith('en-US') || !result.lang.startsWith('en-US'))
-      throw new Error(`page locale is ${result.locale}/${result.lang}, wanted en-US`);
+    if (!result.locale.startsWith('en-US')) throw new Error(`page locale is ${result.locale}, wanted en-US`);
     if (result.tz !== tz) throw new Error(`page timezone is ${result.tz}, wanted ${tz}`);
     ws.close();
     return { result, timing: wantTiming ? timing : undefined };

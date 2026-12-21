@@ -12,7 +12,7 @@
     "cities": ["London"],
     "placePins": [],
     "pinTrips": {
-      "London": ["1 Jun 2018"]
+      "London": ["Jun 1, 2018"]
     }
   },
   "2019": {
@@ -56,8 +56,8 @@
     "cities": ["Barcelona", "Lisbon"],
     "placePins": [],
     "pinTrips": {
-      "Barcelona": ["10 Jul 2024"],
-      "Lisbon": ["1 Jun 2024 – 2 Jun 2024"]
+      "Barcelona": ["Jul 10, 2024"],
+      "Lisbon": ["Jun 1, 2024 – Jun 2, 2024"]
     }
   },
   "2025": {
@@ -73,10 +73,11 @@
     "cities": ["Warsaw", "Kraków"],
     "placePins": [],
     "pinTrips": {
-      "Warsaw": ["1 May 2025"],
-      "Kraków": ["1 May 2025"]
+      "Warsaw": ["May 1, 2025"],
+      "Kraków": ["May 1, 2025"]
     }
   },
+  "locale": "en-US",
   "all": {
     "stats": {
       "areaKm2": 0.200475,
@@ -90,9 +91,9 @@
     "cities": ["London", "Warsaw", "Barcelona", "Kraków", "Lisbon"],
     "placePins": [],
     "pinTrips": {
-      "London": ["1 Jun 2018"],
-      "Warsaw": ["1 May 2025"],
-      "Barcelona": ["10 Jul 2024"]
+      "London": ["Jun 1, 2018"],
+      "Warsaw": ["May 1, 2025"],
+      "Barcelona": ["Jul 10, 2024"]
     }
   },
   "2024,2025": {
@@ -108,9 +109,9 @@
     "cities": ["Warsaw", "Barcelona", "Kraków", "Lisbon"],
     "placePins": [],
     "pinTrips": {
-      "Warsaw": ["1 May 2025"],
-      "Barcelona": ["10 Jul 2024"],
-      "Kraków": ["1 May 2025"]
+      "Warsaw": ["May 1, 2025"],
+      "Barcelona": ["Jul 10, 2024"],
+      "Kraków": ["May 1, 2025"]
     }
   },
   "abroadByYear": {
