@@ -1,0 +1,144 @@
+{
+  "2018": {
+    "stats": {
+      "areaKm2": 0.029431,
+      "places": 1,
+      "days": 1,
+      "points": 7
+    },
+    "home": "PT",
+    "countries": ["GB"],
+    "territories": ["England"],
+    "cities": ["London"],
+    "placePins": [],
+    "pinTrips": {
+      "London": ["1 Jun 2018"]
+    }
+  },
+  "2019": {
+    "stats": {
+      "areaKm2": 0,
+      "places": 0,
+      "days": 0,
+      "points": 0
+    },
+    "home": "PT",
+    "countries": [],
+    "territories": [],
+    "cities": [],
+    "placePins": [],
+    "pinTrips": {}
+  },
+  "2023": {
+    "stats": {
+      "areaKm2": 0,
+      "places": 0,
+      "days": 0,
+      "points": 0
+    },
+    "home": "PT",
+    "countries": [],
+    "territories": [],
+    "cities": [],
+    "placePins": [],
+    "pinTrips": {}
+  },
+  "2024": {
+    "stats": {
+      "areaKm2": 0.128501,
+      "places": 1,
+      "days": 3,
+      "points": 9
+    },
+    "home": "PT",
+    "countries": ["ES", "PT"],
+    "territories": ["Spain", "Portugal"],
+    "cities": ["Barcelona", "Lisbon"],
+    "placePins": [],
+    "pinTrips": {
+      "Barcelona": ["10 Jul 2024"],
+      "Lisbon": ["1 Jun 2024 – 2 Jun 2024"]
+    }
+  },
+  "2025": {
+    "stats": {
+      "areaKm2": 0.039667,
+      "places": 1,
+      "days": 1,
+      "points": 8
+    },
+    "home": "PT",
+    "countries": ["PL"],
+    "territories": ["Poland"],
+    "cities": ["Warsaw", "Kraków"],
+    "placePins": [],
+    "pinTrips": {
+      "Warsaw": ["1 May 2025"],
+      "Kraków": ["1 May 2025"]
+    }
+  },
+  "all": {
+    "stats": {
+      "areaKm2": 0.200475,
+      "places": 3,
+      "days": 5,
+      "points": 25
+    },
+    "home": "PT",
+    "countries": ["PL", "ES", "GB", "PT", "IT"],
+    "territories": ["Poland", "Spain", "England", "Portugal", "Italy"],
+    "cities": ["London", "Warsaw", "Barcelona", "Kraków", "Lisbon"],
+    "placePins": [],
+    "pinTrips": {
+      "London": ["1 Jun 2018"],
+      "Warsaw": ["1 May 2025"],
+      "Barcelona": ["10 Jul 2024"]
+    }
+  },
+  "2024,2025": {
+    "stats": {
+      "areaKm2": 0.168167,
+      "places": 2,
+      "days": 4,
+      "points": 17
+    },
+    "home": "PT",
+    "countries": ["PL", "ES", "PT"],
+    "territories": ["Poland", "Spain", "Portugal"],
+    "cities": ["Warsaw", "Barcelona", "Kraków", "Lisbon"],
+    "placePins": [],
+    "pinTrips": {
+      "Warsaw": ["1 May 2025"],
+      "Barcelona": ["10 Jul 2024"],
+      "Kraków": ["1 May 2025"]
+    }
+  },
+  "abroadByYear": {
+    "2018": 1,
+    "2024": 1,
+    "2025": 1
+  },
+  "countriesByYear": {
+    "2018": ["GB"],
+    "2019": [],
+    "2023": [],
+    "2024": ["ES", "PT"],
+    "2025": ["PL"]
+  },
+  "days": {
+    "Europe/Warsaw": [
+      [1527804000000, 0.456309],
+      [1717192800000, 0],
+      [1717279200000, 0],
+      [1720562400000, 2.059171],
+      [1746050400000, 0.590954]
+    ],
+    "America/New_York": [
+      [1527825600000, 0.456309],
+      [1717214400000, 0],
+      [1717300800000, 0],
+      [1720584000000, 2.059171],
+      [1746072000000, 0.590954]
+    ]
+  }
+}

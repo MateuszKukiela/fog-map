@@ -21,6 +21,23 @@ const MAX_PLACES = 5000;
 const MAX_STAY_DAYS = 3660;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
+export function encodePoints({ lat, lng, t, kind }) {
+  const n = lat.length;
+  const buf = Buffer.alloc(maxBlobBytes(n));
+  buf.writeUInt32LE(n, 0);
+  [lat, lng, t].forEach((col, c) => {
+    for (let i = 0; i < n; i++) buf.writeDoubleLE(col[i], 4 + (c * n + i) * 8);
+  });
+  for (let i = 0; i < n; i++) buf[4 + n * 24 + i] = kind[i];
+  return buf;
+}
+
+export function decodePoints(buf) {
+  const n = buf.readUInt32LE(0);
+  const col = (c) => Float64Array.from({ length: n }, (_, i) => buf.readDoubleLE(4 + (c * n + i) * 8));
+  return { lat: col(0), lng: col(1), t: col(2), kind: Uint8Array.from(buf.subarray(4 + n * 24, 4 + n * 25)) };
+}
+
 // Returns an error message for a malformed blob, or null when it's valid.
 export function validatePoints(buf) {
   if (buf.length < 4) return 'The upload is empty.';
