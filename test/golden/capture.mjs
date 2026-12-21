@@ -54,7 +54,7 @@ const PAGE = `(() => {
     };
   };
   const years = state.allYears.slice().reverse().slice(0, ${maxYears === Infinity ? 'Infinity' : maxYears});
-  const out = { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, selections: { all: select([]) } };
+  const out = { tz: Intl.DateTimeFormat().resolvedOptions().timeZone, locale: Intl.DateTimeFormat().resolvedOptions().locale, lang: navigator.language, selections: { all: select([]) } };
   for (const y of years) out.selections[String(y)] = select([y]);
   if (years.length > 1) out.selections[[years[1], years[0]].join(',')] = select([years[1], years[0]]);
   state.years = new Set();
@@ -72,7 +72,15 @@ async function capture(tz, src, wantTiming) {
   try {
     const sport = 8099,
       dport = 9333;
-    const env = { ...process.env, TZ: tz, DATA_DIR: dataDir, PORT: String(sport), BASIC_AUTH: '' };
+    const env = {
+      ...process.env,
+      TZ: tz,
+      LANG: 'en_US.UTF-8',
+      LC_ALL: 'en_US.UTF-8',
+      DATA_DIR: dataDir,
+      PORT: String(sport),
+      BASIC_AUTH: '',
+    };
     const server = spawn('node', ['server.mjs'], { cwd: src, env, stdio: 'ignore' });
     procs.push(server);
     const chrome = spawn(
@@ -129,6 +137,7 @@ async function capture(tz, src, wantTiming) {
     await send('Network.enable');
     await send('Network.setCacheDisabled', { cacheDisabled: true });
     await send('Emulation.setTimezoneOverride', { timezoneId: tz });
+    await send('Emulation.setLocaleOverride', { locale: 'en-US' });
     await send('Runtime.enable');
     for (let i = 0; i < 50; i++) {
       if (
@@ -145,13 +154,15 @@ async function capture(tz, src, wantTiming) {
     let ready = false;
     while (!ready && Date.now() - t0 < 300000) {
       await sleep(50);
-      ready = await evaluate('!!(window.__fm && window.__fm.state.include && document.body.classList.contains("has-data"))').catch(
-        () => false,
-      );
+      ready = await evaluate(
+        '!!(window.__fm && window.__fm.state.include && window.__fm.map.getSource("pins") && document.body.classList.contains("has-data"))',
+      ).catch(() => false);
     }
     if (!ready) throw new Error('page never finished loading data');
     const timing = { ms: Date.now() - t0, bytes, requests: count };
     const result = await evaluate(PAGE);
+    if (!result.locale.startsWith('en-US') || !result.lang.startsWith('en-US'))
+      throw new Error(`page locale is ${result.locale}/${result.lang}, wanted en-US`);
     if (result.tz !== tz) throw new Error(`page timezone is ${result.tz}, wanted ${tz}`);
     ws.close();
     return { result, timing: wantTiming ? timing : undefined };
@@ -179,7 +190,13 @@ try {
   const warsaw = await capture('Europe/Warsaw', src, !!timingFile);
   const newYork = await capture('America/New_York', src, false);
   const { selections, abroadByYear, countriesByYear, days } = warsaw.result;
-  const golden = { ...selections, abroadByYear, countriesByYear, days: { 'Europe/Warsaw': days, 'America/New_York': newYork.result.days } };
+  const golden = {
+    locale: 'en-US',
+    ...selections,
+    abroadByYear,
+    countriesByYear,
+    days: { 'Europe/Warsaw': days, 'America/New_York': newYork.result.days },
+  };
   await writeFile(outFile, JSON.stringify(golden, null, 2) + '\n');
   if (timingFile) await writeFile(timingFile, JSON.stringify(warsaw.timing, null, 2) + '\n');
   console.log(`wrote ${outFile} (keys: ${Object.keys(selections).join(' | ')})`);
