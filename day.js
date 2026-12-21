@@ -10,22 +10,70 @@
   const STOP_MIN_MS = 10 * 60000;
   const GAP_MIN_M = 100; // shorter unlinked hops are standing still, not a gap worth drawing
 
-  // Local midnight of the day containing t (DST-safe).
-  function dayStart(t) {
-    return new Date(t).setHours(0, 0, 0, 0);
+  const HOUR_MS = 3600000;
+  const formats = new Map();
+  // Wall-clock fields of t in IANA zone tz.
+  function wallClock(t, tz) {
+    let f = formats.get(tz);
+    if (!f) {
+      f = new Intl.DateTimeFormat('en-US', {
+        timeZone: tz,
+        hourCycle: 'h23',
+        year: 'numeric',
+        month: 'numeric',
+        day: 'numeric',
+        hour: 'numeric',
+        minute: 'numeric',
+        second: 'numeric',
+      });
+      formats.set(tz, f);
+    }
+    const p = {};
+    for (const { type, value } of f.formatToParts(t)) p[type] = Number(value);
+    return p;
+  }
+  const offsetAt = (t, tz) => {
+    const p = wallClock(t, tz);
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(t / 1000) * 1000;
+  };
+
+  // First instant of the calendar day containing t: in zone tz when given, else this process's zone.
+  // DST-safe (23 h and 25 h days, and zones where midnight itself is skipped).
+  function dayStart(t, tz) {
+    if (!tz) return new Date(t).setHours(0, 0, 0, 0);
+    const p = wallClock(t, tz);
+    const midnight = Date.UTC(p.year, p.month - 1, p.day);
+    let start = midnight - offsetAt(midnight - offsetAt(midnight, tz), tz);
+    // Midnight skipped by a DST jump: the guess lands on the day before, the day starts an hour later.
+    if (wallClock(start, tz).day !== p.day) start += HOUR_MS;
+    return start;
   }
 
-  // Map of local midnight -> point indices of that day sorted by time; only timed, included points.
-  function byDay(data, include) {
+  // Map of day start -> point indices of that day sorted by time; only timed, included points.
+  // Days are in zone tz when given (one Intl lookup per day, not per point), else this process's zone.
+  function byDay(data, include, tz) {
+    const idx = [];
+    for (let i = 0; i < data.t.length; i++) if (Number.isFinite(data.t[i]) && !(include && !include[i])) idx.push(i);
+    idx.sort((a, b) => data.t[a] - data.t[b]);
     const days = new Map();
-    for (let i = 0; i < data.t.length; i++) {
+    let cur = 0,
+      next = -Infinity,
+      bucket = null;
+    for (const i of idx) {
       const t = data.t[i];
-      if (!Number.isFinite(t) || (include && !include[i])) continue;
-      const d = dayStart(t);
-      if (!days.has(d)) days.set(d, []);
-      days.get(d).push(i);
+      if (t >= next || !tz) {
+        const d = dayStart(t, tz);
+        if (d !== cur || !bucket) {
+          if (bucket) days.set(cur, Uint32Array.from(bucket));
+          cur = d;
+          bucket = days.has(d) ? Array.from(days.get(d)) : [];
+          // 36 h past a day's start always lands inside the following day, whatever its length.
+          next = tz ? dayStart(d + 36 * HOUR_MS, tz) : Infinity;
+        }
+      }
+      bucket.push(i);
     }
-    for (const [d, idx] of days) days.set(d, Uint32Array.from(idx.sort((a, b) => data.t[a] - data.t[b])));
+    if (bucket) days.set(cur, Uint32Array.from(bucket));
     return days;
   }
 

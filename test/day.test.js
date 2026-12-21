@@ -58,3 +58,26 @@ test('smooth rounds runs, keeps their ends, gaps and time order', () => {
   const [lat, lng] = positionAt(sm, at(8, 41));
   assert.ok(Math.abs(lat - 52.23) < 1e-4 && lng > 21.008 && lng < 21.016);
 });
+
+test('dayStart in a given zone handles 23 h and 25 h days', () => {
+  const { dayStart } = require('../day.js');
+  const W = 'Europe/Warsaw';
+  assert.equal(dayStart(Date.parse('2026-03-29T12:00:00Z'), W), Date.parse('2026-03-28T23:00:00Z'));
+  assert.equal(dayStart(Date.parse('2026-10-25T23:30:00Z'), W), Date.parse('2026-10-25T23:00:00Z'));
+  assert.equal(dayStart(Date.parse('2026-10-25T22:59:00Z'), W), Date.parse('2026-10-24T22:00:00Z'));
+  assert.equal(dayStart(Date.parse('2026-07-01T03:00:00Z'), 'America/New_York'), Date.parse('2026-06-30T04:00:00Z'));
+  // Santiago skips midnight on 2026-09-06: the day starts at 01:00 local.
+  assert.equal(dayStart(Date.parse('2026-09-06T15:00:00Z'), 'America/Santiago'), Date.parse('2026-09-06T04:00:00Z'));
+});
+
+test('byDay in a zone splits on local midnight across a DST change and skips untimed points', () => {
+  const start = Date.parse('2026-03-27T23:00:00Z'); // 2026-03-28 00:00 Warsaw
+  const t = [];
+  for (let x = start; x < Date.parse('2026-03-30T22:00:00Z'); x += 30 * 60000) t.push(x);
+  t.push(Number.NaN);
+  const d = { lat: new Float64Array(t.length), lng: new Float64Array(t.length), t: Float64Array.from(t), kind: new Uint8Array(t.length) };
+  const days = byDay(d, null, 'Europe/Warsaw');
+  assert.deepEqual([...days.keys()], [start, Date.parse('2026-03-28T23:00:00Z'), Date.parse('2026-03-29T22:00:00Z')]);
+  assert.equal(days.get(Date.parse('2026-03-28T23:00:00Z')).length, 46); // the 23 h day
+  assert.ok(![...days.values()].some((idx) => idx.includes(t.length - 1)));
+});

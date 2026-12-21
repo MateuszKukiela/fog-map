@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { before, test } from 'node:test';
 import { gunzipSync } from 'node:zlib';
-import { analyze, pinTrips, summarize } from '../../analysis.mjs';
+import { analyze, dayDetail, dayList, pinTrips, summarize } from '../../analysis.mjs';
 import { loadGeo } from '../../geo.mjs';
 import { decodePoints, Library } from '../../library.mjs';
 
@@ -70,6 +70,22 @@ export function testAgainstGolden(golden, getDir) {
         const pin = city ? { city: city.id } : { lat: place.lat, lng: place.lng };
         assert.deepEqual(tripText(pinTrips(data, core, geo, pin, years, 'Europe/Warsaw')), lines, name);
       }
+    });
+  }
+
+  for (const [tz, days] of Object.entries(golden.days || {})) {
+    test(`day list in ${tz} matches the golden`, () => {
+      const got = dayList(data, core, null, tz);
+      assert.deepEqual(
+        got.map((d) => d.day),
+        days.map((d) => d[0]),
+      );
+      // capture.mjs rounded km to 1e-6
+      for (let k = 0; k < days.length; k++) assert.ok(Math.abs(got[k].km - days[k][1]) <= 1e-6, `km on ${days[k][0]}`);
+      const d = dayDetail(data, core, days[0][0], tz, null);
+      assert.equal(d.track.km, got[0].km);
+      assert.equal(d.track.t.length, d.track.lat.length);
+      assert.equal(dayDetail(data, core, 0, tz, null), null);
     });
   }
 

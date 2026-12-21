@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { buildSegments, distanceM } = require('./parser.js');
 const { stats } = require('./fog.js');
+const { byDay, track, smooth } = require('./day.js');
 
 // ---------- countries (Natural Earth borders, countries.js) ----------
 
@@ -593,4 +594,30 @@ export function pinTrips(data, core, _geo, pin, years, tz) {
       .map(([a, b]) => [iso(a), iso(b)]),
     more: Math.max(0, trips.length - MAX_TRIPS),
   };
+}
+
+// ---------- day view: days in the viewer's zone `tz` ----------
+
+const dayCache = new WeakMap(); // core -> Map('tz|years' -> byDay result), dropped with the snapshot
+function daysOf(data, core, years, tz) {
+  if (!dayCache.has(core)) dayCache.set(core, new Map());
+  const byKey = dayCache.get(core);
+  const key = tz + '|' + [...(years || [])].sort().join(',');
+  if (!byKey.has(key)) byKey.set(key, byDay(data, includeFor(data, core.credible, years), tz));
+  return byKey.get(key);
+}
+
+// Every day with points, ascending: { day: start of the day in tz (ms), km moved }.
+export function dayList(data, core, years, tz) {
+  return [...daysOf(data, core, years, tz)].sort((a, b) => a[0] - b[0]).map(([day, idx]) => ({ day, km: track(data, idx).km }));
+}
+
+// One day's track and smoothed line, or null when day `d` has no points.
+export function dayDetail(data, core, d, tz, years) {
+  const idx = daysOf(data, core, years, tz).get(d);
+  if (!idx) return null;
+  const tr = track(data, idx);
+  const line = smooth(tr);
+  const plain = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, ArrayBuffer.isView(v) ? Array.from(v) : v]));
+  return { track: plain(tr), line: plain(line) };
 }
