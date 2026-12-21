@@ -67,6 +67,30 @@ test('triggers during a run queue exactly one more run', async (t) => {
   assert.equal(runs.length, 2);
 });
 
+test('pending until a run that started after the last edit finishes; pings never pend', async () => {
+  const { runs, compute } = stub();
+  const a = new Analyzer({ load: async () => ({}), compute });
+  a.run();
+  await tick();
+  runs[0]();
+  await tick();
+  assert.equal(a.pending, false);
+  a.trigger('ping');
+  assert.equal(a.pending, false);
+  a.run(); // a run already under way when the edit arrives doesn't cover it
+  await tick();
+  a.trigger('edit');
+  runs[1]();
+  await tick();
+  assert.equal(a.pending, true);
+  a.run();
+  await tick();
+  runs[2]();
+  await tick();
+  assert.equal(a.pending, false);
+  clearTimeout(a.timer);
+});
+
 test('current() waits only for the first snapshot; versions are unique', async () => {
   const { runs, compute } = stub();
   const a = new Analyzer({ load: async () => ({}), compute });

@@ -12,6 +12,7 @@ services:
       # photos were taken and lets visitors change the Immich connection.
       BASIC_AUTH: me:change-this-password
       # IMMICH_REFRESH_HOURS: 6
+      # TZ: Europe/Warsaw   # time zone for the panel's days and years (default UTC)
 
 volumes:
   fog-map-data:

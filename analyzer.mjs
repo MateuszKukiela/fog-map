@@ -15,6 +15,7 @@ export function computeInWorker(inputs) {
       else resolve(m);
     });
     worker.once('error', reject);
+    worker.once('exit', () => reject(new Error('The analysis worker stopped without an answer.'))); // no-op once settled
     worker.postMessage(inputs);
   });
 }
@@ -26,6 +27,7 @@ export class Analyzer {
     this.latest = null;
     this.prefix = Date.now().toString(36); // versions stay unique across restarts
     this.count = 0;
+    this.edits = 0; // user-visible changes so far; a snapshot records how many it includes
     this.timer = null;
     this.firstPendingAt = null;
     this.editPending = false;
@@ -38,7 +40,10 @@ export class Analyzer {
   trigger(kind) {
     const now = Date.now();
     this.firstPendingAt ??= now;
-    if (kind !== 'ping') this.editPending = true;
+    if (kind !== 'ping') {
+      this.editPending = true;
+      this.edits++;
+    }
     const due = Math.min(now + (this.editPending ? EDIT_DELAY_MS : PING_DELAY_MS), this.firstPendingAt + MAX_DELAY_MS);
     clearTimeout(this.timer);
     this.timer = setTimeout(() => this.fire(), Math.max(0, due - now));
@@ -56,8 +61,9 @@ export class Analyzer {
   async run() {
     this.running = true;
     try {
+      const edits = this.edits;
       const result = await this.compute(await this.load());
-      this.latest = { version: `${this.prefix}-${++this.count}`, ...result };
+      this.latest = { version: `${this.prefix}-${++this.count}`, edits, ...result };
       for (const w of this.waiters.splice(0)) w.resolve(this.latest);
     } catch (err) {
       this.onError(err);
@@ -69,6 +75,11 @@ export class Analyzer {
         this.run();
       }
     }
+  }
+
+  // True while a change (other than phone pings) isn't in the latest snapshot yet.
+  get pending() {
+    return !this.latest || this.edits > this.latest.edits;
   }
 
   // The latest snapshot; waits only when none exists yet (and starts the first run if needed).

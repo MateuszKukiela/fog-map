@@ -193,27 +193,28 @@ test('server', async (t) => {
   // Stored points of a source, read back from the data dir (u32 n | f64 lat | f64 lng | f64 t | u8 kind).
   const stored = (id) => require('node:zlib').gunzipSync(fs.readFileSync(path.join(dataDir, 'sources', id + '.bin.gz')));
   const summary = async (q = '') => (await req('/api/summary' + q)).json();
-  // Waits until a recalculation after `version` has finished (the server debounces changes by ~2 s).
-  const nextVersion = async (version) => {
+  // Waits until the analysis includes every change so far (the server debounces changes by ~2 s).
+  const settled = async () => {
     for (let i = 0; i < 100; i++) {
       const s = await summary();
-      if (s.version !== version) return s;
+      if (!s.pending) return s;
       await new Promise((r) => setTimeout(r, 100));
     }
-    throw new Error('no new analysis');
+    throw new Error('the analysis never caught up');
   };
 
   await t.test('stores uploaded export files and analyzes them', async () => {
     assert.deepEqual(await (await req('/api/sources')).json(), { sources: [] });
-    const before = (await summary()).version;
+    await settled();
     const res = await upload('Timeline.json', fixture('android-timeline.json'));
+    assert.equal((await summary()).pending, true, 'the upload is not in the snapshot yet');
     assert.equal(res.status, 201);
     const { source } = await res.json();
     assert.equal(source.name, 'Timeline.json');
     assert.ok(source.points > 0);
     assert.equal(stored(source.id).readUInt32LE(0), source.points);
 
-    const s = await nextVersion(before);
+    const s = await settled();
     assert.ok(s.countries.length > 0);
     assert.deepEqual(
       s.parts.map((p) => [p.name, p.kind]),
@@ -239,6 +240,8 @@ test('server', async (t) => {
 
   await t.test('rejects bad uploads and cross-site posts', async () => {
     assert.equal((await upload('x.json', 'not json')).status, 400);
+    assert.equal((await upload('x.json', JSON.stringify({ locations: [null] }))).status, 400, 'known shape, broken entries');
+    assert.equal((await fetch(base + '//', { headers: { authorization: AUTH } })).status, 400);
     const empty = await upload('x.json', JSON.stringify({ hello: 1 }));
     assert.equal(empty.status, 400);
     assert.match((await empty.json()).error, /No location points found/);
@@ -249,7 +252,7 @@ test('server', async (t) => {
   });
 
   await t.test('serves the analysis: summary, fog, days, one day, pin trips', async () => {
-    const s = await summary();
+    const s = await settled();
     const fog = await req('/api/fog');
     assert.equal(fog.headers.get('content-encoding'), 'gzip');
     assert.equal(fog.headers.get('x-snapshot-version'), s.version);
@@ -363,12 +366,11 @@ test('server', async (t) => {
   });
 
   await t.test('Sync now adds Immich photos; a failed sync shows in the summary', async () => {
-    const before = (await summary()).version;
     const ok = await req('/api/immich/sync', { method: 'POST', headers: { 'content-type': 'application/json' } });
     assert.equal(ok.status, 200);
     assert.deepEqual(await ok.json(), { photos: 2 });
-    let s = await nextVersion(before);
-    while (!s.parts.some((p) => p.kind === 'immich')) s = await nextVersion(s.version);
+    const s = await settled();
+    assert.ok(s.parts.some((p) => p.kind === 'immich'));
     assert.equal(s.immichError, null);
 
     immich.failSearch = true;

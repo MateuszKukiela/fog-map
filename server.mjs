@@ -11,7 +11,7 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 //                                what's saved there (DATA_DIR/settings.json) wins.
 //   DATA_DIR=./data              Settings, uploaded location data and places (mount a volume here).
 //   BASIC_AUTH=user:password     Optional login. Set it if the page is reachable by anyone but you:
-//                                /api/immich returns where all your photos were taken.
+//                                the page shows where you've been and where your photos were taken.
 //   OWNTRACKS_AUTH=user:password Optional separate login for /api/owntracks only (the phone app), so the
 //                                endpoint can skip a forward-auth proxy. Without it, BASIC_AUTH applies.
 //   IMMICH_REFRESH_HOURS=6       After this long, Immich results are refreshed in the background
@@ -132,7 +132,12 @@ async function handleLibrary(req, res, pathname) {
       } catch (err) {
         throw err.status ? err : httpError(400, `${name} is not valid JSON.`);
       }
-      const d = parse(json);
+      let d;
+      try {
+        d = parse(json);
+      } catch {
+        throw httpError(400, NO_POINTS); // a recognized shape with broken entries
+      }
       if (!d.lat.length) throw httpError(400, NO_POINTS);
       if (d.format === 'manual') {
         // A manual-places.json adds its places to the list (exact duplicates are skipped).
@@ -245,7 +250,7 @@ const TYPES = {
   '.webmanifest': 'application/manifest+json',
 };
 // Static files are fixed for the life of the process (ASSET_VERSION already hashed them), so they're
-// read and gzipped once: towns.js + countries.js alone are 4.5 MB raw, 1.7 MB gzipped.
+// read and gzipped once: MapLibre alone is about 800 KB raw.
 const withGzip = (body) => ({ body, gz: gzipSync(body) });
 const STATIC_BODIES = new Map();
 for (const f of new Set(Object.values(STATIC))) {
@@ -316,10 +321,11 @@ function syncImmich() {
       .then(async (data) => {
         const body = JSON.stringify(data);
         if (gen === generation) {
+          const changed = body !== cache?.body; // an unchanged sync keeps the snapshot, and every ETag
           cache = { at: Date.now(), url: immich.url, body };
           immichError = null;
           immichPhotos = data.photos.length;
-          analyzer.trigger('edit');
+          if (changed) analyzer.trigger('edit');
           await mkdir(DATA_DIR, { recursive: true })
             .then(() => writeFile(IMMICH_CACHE_FILE, JSON.stringify(cache), { mode: 0o600 }))
             .catch((err) => console.error('Could not save the Immich cache:', err.message));
@@ -403,6 +409,7 @@ function analysisAnswer(snap, pathname, p) {
       return json({
         version: snap.version,
         immichError,
+        pending: analyzer.pending,
         parts: snap.parts,
         ...(years ? summarize(data, core, geo, years) : snap.summaryAll),
       });
@@ -435,7 +442,7 @@ async function handleAnalysis(req, res, url) {
   }
   const snap = await analyzer.current();
   // The Immich error is in the summary but changes without a new snapshot, so it's part of the key.
-  const state = snap.version + '|' + (immichError || '');
+  const state = `${snap.version}|${immichError || ''}|${analyzer.pending}`;
   if (responses.version !== state) responses = { version: state, byTag: new Map() };
   const hash = createHash('sha1')
     .update(state + url.pathname + url.search)
@@ -450,7 +457,8 @@ async function handleAnalysis(req, res, url) {
   if (!answer) {
     const [type, body, extra] = analysisAnswer(snap, url.pathname, p);
     answer = { type, extra, ...withGzip(Buffer.from(body)) };
-    if (responses.byTag.size < 50) responses.byTag.set(tag, answer);
+    // One day is cheap to build; caching them would fill the cache that summary and fog need.
+    if (url.pathname !== '/api/day' && responses.byTag.size < 50) responses.byTag.set(tag, answer);
   }
   sendGzip(req, res, answer.type, answer, 'no-cache', { ...answer.extra, etag: tag });
 }
@@ -463,7 +471,12 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(401, { ...SECURITY_HEADERS, 'www-authenticate': 'Basic realm="fog-map"' });
     return res.end();
   }
-  const url = new URL(req.url, 'http://localhost');
+  let url;
+  try {
+    url = new URL(req.url, 'http://localhost');
+  } catch {
+    return send(res, 400, 'text/plain', 'Bad request'); // e.g. GET //, which would otherwise crash the process
+  }
 
   if (isOwnTracks) {
     try {
@@ -573,9 +586,12 @@ server.listen(PORT, () => {
   if (!expectedAuth) console.warn('No BASIC_AUTH set: anyone who can reach this port can see your photo locations and change settings.');
   // Photos refresh on a timer, not on page visits; the first analysis runs right away.
   if (immich && (!cache || Date.now() - cache.at >= REFRESH_MS)) syncImmich().catch((err) => console.error('Immich:', err.message));
-  setInterval(() => {
-    if (immich) syncImmich().catch((err) => console.error('Immich:', err.message));
-  }, REFRESH_MS).unref();
+  setInterval(
+    () => {
+      if (immich) syncImmich().catch((err) => console.error('Immich:', err.message));
+    },
+    Math.min(REFRESH_MS, 2 ** 31 - 1),
+  ).unref(); // setInterval fires every 1 ms past 2^31 ms (~24 days)
   analyzer.current().catch(() => {});
 });
 

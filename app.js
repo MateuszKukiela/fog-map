@@ -88,9 +88,14 @@
     let [summary, fogData] = await both();
     // A recalculation finished between the two requests: fetch both again.
     for (let i = 0; i < 3 && summary.version !== fogData.version; i++) [summary, fogData] = await both();
-    if (seq !== loadSeq) return; // a newer year selection is on its way
+    if (seq !== loadSeq) return false; // a newer year selection is on its way
+    const gone = [...state.years].filter((y) => !summary.allYears.includes(y));
+    if (gone.length) {
+      // A selected year has no data any more (its file was deleted): show the rest.
+      for (const y of gone) state.years.delete(y);
+      return loadAll(fit);
+    }
     Object.assign(state, { summary, version: summary.version, prep: fogData.prep });
-    for (const y of state.years) if (!summary.allYears.includes(y)) state.years.delete(y);
     const has = summary.parts.length > 0;
     document.body.classList.toggle('has-data', has);
     if (has) {
@@ -100,18 +105,19 @@
       renderStats();
     }
     await mapReady;
-    if (seq !== loadSeq) return;
+    if (seq !== loadSeq) return false;
     fog.setData(has ? state.prep : null);
     setPins();
     if (!has && inDayView()) setView('fog');
-    if (has && fit) fitToData();
+    if (has && fit && summary.bounds) fitToData(); // no bounds: Immich connected, no photos yet
     if (inDayView()) showDay(day.cur);
+    return true;
   }
 
   // Loads and shows a load error in the panel; a failed Immich sync shows there too.
   async function load(fit) {
     try {
-      await loadAll(fit);
+      if (!(await loadAll(fit))) return; // a newer load owns the status line
       const err = state.summary.immichError;
       setStatus(err ? `Immich: ${err}` : '', !!err);
     } catch (err) {
@@ -120,16 +126,13 @@
   }
 
   // After an upload, delete, places change or Immich sync the server recalculates (in ~2 s):
-  // wait for the new snapshot, then reload.
-  // shortcut: a recalculation that was already running finishes first and ends the wait without this
-  // change; it shows on the next change or visit. Compare the parts list if that ever matters.
+  // wait until its snapshot includes every change so far (pending is false), then reload.
   async function refreshAfterChange(fit) {
     setStatus('Updating the map…');
-    const from = state.version;
     for (let waited = 0; waited < 60000; waited += 1000) {
       await new Promise((r) => setTimeout(r, 1000));
       const s = await getJson('api/summary' + query({ years: yearsParam() })).catch(() => null);
-      if (s && s.version !== from) break;
+      if (s && !s.pending) break;
     }
     await load(fit);
   }
@@ -851,6 +854,7 @@
       return photos;
     } catch (err) {
       setStatus(`Immich: ${err.message}`, true);
+      refreshAfterChange(false); // Save already dropped the old server's photos
       return null;
     }
   }
