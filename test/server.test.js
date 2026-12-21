@@ -256,7 +256,8 @@ test('server', async (t) => {
   await t.test('serves the analysis: summary, fog, days, one day, pin trips', async () => {
     const s = await settled();
     const fogUrl = (part, h = s.fog[part]) => `/api/fog?part=${part}&cutoff=${s.fog.cutoff}&h=${h}`;
-    assert.equal(new Date(s.fog.cutoff).getDate(), 1, 'history ends at the start of a month');
+    const dayInServerZone = new Intl.DateTimeFormat('en', { timeZone: 'Europe/Warsaw', day: 'numeric' }).format(s.fog.cutoff);
+    assert.equal(dayInServerZone, '1', 'history ends at the start of a month, in the server zone');
     let total = 0;
     for (const part of ['history', 'recent']) {
       const fog = await req(fogUrl(part));
