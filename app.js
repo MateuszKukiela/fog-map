@@ -121,6 +121,7 @@
     state.years = new Set();
     renderYears();
     renderAbroad();
+    renderCountriesByYear();
     applyFilter();
     document.body.classList.add('has-data');
     setStatus('');
@@ -444,6 +445,26 @@
       row.className = 'bar-row';
       row.innerHTML = `<span>${y}</span><i style="width:${(n / max) * 100}%"></i><b>${n}</b>`;
       $('abroad').appendChild(row);
+    }
+  }
+
+  // Newest year first: count, then flags (name on hover), same noise rules as the main count.
+  function renderCountriesByYear() {
+    const { data, credible } = state;
+    const year = data.t.map((t) => (Number.isFinite(t) ? new Date(t).getFullYear() : 0));
+    $('countries-by-year').innerHTML = '';
+    for (const y of state.allYears.slice().reverse()) {
+      const countries = countCountries(credible.map((ok, i) => (ok && year[i] === y ? 1 : 0)));
+      const row = document.createElement('div');
+      row.className = 'year-row';
+      row.innerHTML = `<span>${y}</span><b>${countries.length}</b><div class="flags"></div>`;
+      for (const c of countries) {
+        const f = document.createElement('span');
+        f.textContent = flag(c.c);
+        f.title = c.n;
+        row.lastChild.appendChild(f);
+      }
+      $('countries-by-year').appendChild(row);
     }
   }
 

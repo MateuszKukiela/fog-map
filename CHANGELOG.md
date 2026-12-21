@@ -5,6 +5,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-21
+
+### Added
+
+- Countries by year: for each year, how many countries you visited and their flags (name on hover).
+
 ## [1.6.1] - 2026-10-25
 
 ### Changed
