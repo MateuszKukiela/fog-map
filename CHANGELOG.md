@@ -5,6 +5,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-21
+
+### Changed
+
+- The server now does all the work: it reads your files, works out countries, territories, cities, pins and days once whenever your data changes (in the background), and the page only shows the results. The map and panel appear in well under a second instead of several, and the page downloads about a third as much.
+- Uploads send the export file itself; the server reads it (up to 512 MB per file).
+- Immich photos refresh on the server every `IMMICH_REFRESH_HOURS` (default 6), not on page visits. A failed sync shows in the panel.
+- New `TZ` setting for the panel's days and years (e.g. `Europe/Warsaw`); the day view uses each viewer's own time zone. **Set it when upgrading**: without it, days and years are counted in UTC, where 1.x used the browser's time zone.
+
+### Removed
+
+- Opening `index.html` straight from disk, and data saved only in the browser. Fog Map now always runs through `server.mjs`. Files dropped in a browser before 1.1.0 and never opened since are no longer moved to the server.
+
 ## [1.7.1] - 2026-12-21
 
 ### Changed
