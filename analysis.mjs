@@ -649,7 +649,7 @@ export function mergeInputs({ files, places, immichJson }) {
 
 // Little-endian: u32 nPoints | u32 nSegs | f32 x × n | f32 y × n | u32 segIndex × 2·nSegs.
 // x/y in Web Mercator 0..1 (f32 ≈ 2.4 m, finer than the top fog level); segments as point index pairs.
-// The same points and segments prepare() draws: included points, segments with both ends included.
+// Included points, and segments with both ends included: what the page's fog layer draws.
 export function fogBuffer(data, core, years) {
   const include = includeFor(data, core.credible, years);
   const at = new Int32Array(include.length).fill(-1);

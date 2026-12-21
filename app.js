@@ -495,7 +495,7 @@
   }
 
   function setView(view) {
-    fog.canvas.style.display = view === 'fog' ? '' : 'none';
+    fog.setVisible(view === 'fog');
     map.setLayoutProperty('pins', 'visibility', view === 'pins' ? 'visible' : 'none');
     for (const id of DAY_LAYERS) map.setLayoutProperty(id, 'visibility', view === 'day' ? 'visible' : 'none');
     for (const b of document.querySelectorAll('#view button')) b.classList.toggle('active', b.dataset.view === view);

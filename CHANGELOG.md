@@ -5,6 +5,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-21
+
+### Changed
+
+- The fog is drawn by the graphics card (WebGL, inside the map) instead of being redrawn on a separate canvas every frame. Panning and zooming in Firefox go from 4–20 frames per second to over 100; it looks the same.
+- The side panel and the day view's player bar are solid instead of blurring the map behind them, which Firefox redid on every frame while the map moved.
+
 ## [2.0.0] - 2026-12-21
 
 ### Changed

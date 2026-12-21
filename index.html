@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="vendor/maplibre-gl/maplibre-gl.css">
 <style>
   :root {
-    --panel: rgba(14, 18, 34, 0.86);
+    --panel: rgba(14, 18, 34, 0.94); /* no backdrop blur: Firefox redid it on every map frame */
     --line: rgba(255, 255, 255, 0.09);
     --text: #e8ebf5;
     --muted: #8d94ad;
@@ -21,11 +21,10 @@
   html, body { margin: 0; height: 100%; background: #080b18; color: var(--text);
     font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
   #map { position: fixed; inset: 0; }
-  .fog-canvas { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
   .maplibregl-control-container { position: relative; z-index: 2; }
 
   .panel { position: fixed; top: 16px; left: 16px; z-index: 3; width: 320px; max-height: calc(100% - 32px);
-    overflow: auto; background: var(--panel); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    overflow: auto; background: var(--panel);
     border: 1px solid var(--line); border-radius: 14px; padding: 16px; box-shadow: 0 12px 40px rgba(0,0,0,.4); }
   .head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   h1 { margin: 0; font-size: 18px; letter-spacing: .2px; }
@@ -171,7 +170,7 @@
 
   /* Day view: a player bar at the bottom of the map. */
   .daybar { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 3; width: min(720px, calc(100% - 32px));
-    background: var(--panel); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border: 1px solid var(--line);
+    background: var(--panel); border: 1px solid var(--line);
     border-radius: 14px; padding: 12px 14px 10px; box-shadow: 0 12px 40px rgba(0,0,0,.45); }
   .daybar[hidden] { display: none; }
   .day-head { display: flex; align-items: center; gap: 6px; }
